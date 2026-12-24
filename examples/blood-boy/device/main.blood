@@ -41,6 +41,10 @@ pub fn boot() needs { metal.Bus, pico.Registers, Core } {
     let ttl = 0i32
     let last = 0i32
     let result = 0i32
+    let pixels = 0i32
+    let transfer = 0i32
+    let peak = 0i32
+    let updates = 0i32
     loop {
         let start = pico.micros(.RP2350)
         let cmd = metal.request_byte()
@@ -51,6 +55,12 @@ pub fn boot() needs { metal.Bus, pico.Registers, Core } {
         if cmd == 63 {
             let state = metal.Bus.read(CART + 65544)
             metal.report([frames,state & 65535,pad,contacts,last,errors,result])
+        }
+        // 'v': update count, pixels and elapsed microseconds of the last
+        // changed frame, peak time since the last query (excluding startup).
+        if cmd == 118 {
+            metal.report([updates,pixels,transfer,peak,frames,contacts,errors])
+            peak = 0
         }
         if cmd == 114 { reset = 1 }
         let previous = keys
@@ -69,14 +79,14 @@ pub fn boot() needs { metal.Bus, pico.Registers, Core } {
         }
         if ttl > 0 { ttl -= 1 } else { keys = 0 }
         if previous == 0 && keys != 0 { click() }
-        // Single-buffer ownership: never write any pixels still owned by DMA.
-        if started {
-            loop { if (metal.Bus.read(0x5000000c) & 0x4000000) == 0 { break } }
-        }
         result = Core.frame(CART,65792,LCD,76800,keys,reset)
         reset = 0
         if result == 1 {
-            panel.present(LCD,started)
+            let before = pico.micros(.RP2350)
+            pixels = scanout(panel,!started)
+            transfer = pico.elapsed(before,pico.micros(.RP2350))
+            if started && transfer > peak { peak = transfer }
+            if pixels != 0 { updates += 1 }
             started = true
         }
         frames += 1

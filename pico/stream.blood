@@ -63,8 +63,44 @@ pub fn Panel.present(panel: Panel, addr: u32, started: bool) needs { Registers }
     Registers.write(spi, 15) // native 16-bit halfwords, MSB first on the wire
     Registers.write(spi + 4, 2)
     Registers.fence()
+    send_words(spi,addr,panel.rows.to_i32() * 240)
+}
+
+fn send_words(spi: u32, addr: u32, count: i32) needs { Registers } {
     Registers.write(DMA0, addr.to_i32())
     Registers.write(DMA0 + 4, (spi + 8).to_i32())
-    Registers.write(DMA0 + 8, panel.rows.to_i32() * 240)
+    Registers.write(DMA0 + 8, count)
     Registers.write(DMA0 + 12, (26 << 17) | 0x15) // DREQ_SPI1_TX, INCR_READ, 16-bit, EN
+}
+
+/// Synchronous partial update from a full 240-column RGB565 surface.
+/// Use on an idle panel with SPI1 TX DMA enabled, instead of present().
+pub fn Panel.blit(panel: Panel, addr: u32, x: i32, y: i32, width: i32, height: i32) needs { Registers } {
+    assert panel.chip == .RP2350 && panel.rows <= 320
+    assert x >= 0 && width > 0 && x <= 240 - width
+    assert y >= 0 && height > 0 && y <= panel.rows.to_i32() - height
+    assert (addr & 1) == 0 && addr >= 0x2000e000 && addr <= 0x20080000 - panel.rows * 480
+    let first = panel.offset.to_i32() + y
+    let last = first + height - 1
+    lcd_command(panel,0x2a,[0,x.to_u8(),0,(x + width - 1).to_u8()])
+    lcd_command(panel,0x2b,[(first >> 8).to_u8(), first.to_u8(), (last >> 8).to_u8(), last.to_u8()])
+    panel.begin()
+    let spi = spi_base(panel.chip)
+    Registers.write(spi + 4,0)
+    Registers.write(spi,15)
+    Registers.write(spi + 4,2)
+    Registers.fence()
+    let src = addr + (y * 240 + x).to_u32() * 2
+    // Keep CS low throughout a strided window. A full-width region is
+    // contiguous, so the initial frame only needs one DMA launch.
+    let runs = if width == 240 { 1 } else { height }
+    let words = if width == 240 { 240 * height } else { width }
+    for i in 0i32..runs {
+        send_words(spi,src + i.to_u32() * 480,words)
+        loop { if (Registers.read(DMA0 + 12) & 0x4000000) == 0 { break } }
+    }
+    panel.finish()
+    Registers.write(spi + 4,0)
+    Registers.write(spi,7)
+    Registers.write(spi + 4,2)
 }

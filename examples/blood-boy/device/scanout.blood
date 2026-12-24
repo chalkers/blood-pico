@@ -1,0 +1,55 @@
+namespace boy
+
+// Keep the last submitted image just above the emulator's RGB565 surface.
+// Collect all damage before issuing the first LCD write: the panel doesn't
+// have to wait for our comparison pass in the middle of a moving tile.
+const PREVIOUS: u32 = 0x2005a000
+const BAND: i32 = 8
+
+@overflow(wrap)
+fn scanout(panel: pico.Panel, first: bool) -> i32 needs { metal.Bus, pico.Registers } {
+    let spans = [0i32;40]
+    for band in 0i32..40i32 {
+        let left = 240i32
+        let right = -1i32
+        let base = (band * BAND * 480).to_u32()
+        for i in 0i32..(BAND * 240) {
+            let offset = base + i.to_u32() * 2
+            let pixel = metal.Bus.pixel(LCD + offset)
+            if first || pixel != metal.Bus.pixel(PREVIOUS + offset) {
+                metal.Bus.put(PREVIOUS + offset, pixel)
+                let x = i % 240
+                if x < left { left = x }
+                if x > right { right = x }
+            }
+        }
+        if right >= left { spans[band.to_u64()] = (left << 8) | (right + 1) }
+    }
+    // Consecutive bands with identical extents share a single LCD window.
+    let total = 0i32
+    let band = 0i32
+    loop {
+        if band >= 40 { break }
+        let span = spans[band.to_u64()]
+        let start = band
+        band += 1
+        loop {
+            if band >= 40 || spans[band.to_u64()] != span { break }
+            band += 1
+        }
+        if span != 0 {
+            let x = span >> 8
+            let width = (span & 255) - x
+            let height = (band - start) * BAND
+            panel.blit(LCD,x,start * BAND,width,height)
+            total += width * height
+        }
+    }
+    total
+}
+
+test "scanout buffers are aligned and disjoint from both stacks" {
+    assert LCD + 240 * 320 * 2 <= PREVIOUS
+    assert PREVIOUS + 240 * 320 * 2 <= 0x20080000
+    assert BAND * 40 == 320
+}
