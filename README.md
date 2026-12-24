@@ -6,6 +6,8 @@
 
 All application code and peripheral drivers are Blood. The firmware links no C, C++, Pico SDK, TinyUSB, OS or Wasm runtime. A small [Arm startup file](arch/start.S) supplies the reset path and CPU primitives. The [host tools](tools/) use Python and LLVM, with a [linker script](arch/ram.ld) for SRAM layout. **This is an experimental port, not an official Blood compiler target.**
 
+[MIT licensed](LICENSE) · [Board wiring](docs/boards.md) · [How the port works](docs/port.md)
+
 ## First build
 
 Tested on Linux x86-64 with Python 3.11+, GitHub CLI, and LLVM 23 (`clang`, `opt`, `ld.lld`, `llvm-nm`, `llvm-objcopy` on `PATH`).
