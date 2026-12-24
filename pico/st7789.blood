@@ -1,0 +1,57 @@
+namespace pico
+
+/// Portrait ST7789, 240 columns. The row offset selects the visible
+/// region of the 320-row display RAM. The pins are board wiring, not chip defaults.
+@derive(Copy)
+pub struct Panel {
+    chip: Chip, cs: u32, dc: u32, reset: u32, light: u32,
+    rows: u32, offset: u32
+}
+
+fn lcd_command(panel: Panel, op: u8, args: [u8]) needs { Registers } {
+    write(panel.chip, panel.cs, false)
+    write(panel.chip, panel.dc, false)
+    spi1_send(panel.chip, op)
+    spi1_finish(panel.chip)
+    write(panel.chip, panel.dc, true)
+    for byte in args { spi1_send(panel.chip, byte) }
+    spi1_finish(panel.chip)
+    write(panel.chip, panel.cs, true)
+}
+
+pub fn Panel.start(panel: Panel) needs { Registers } {
+    assert panel.rows > 0 && panel.rows <= 320 && panel.offset <= 320 - panel.rows
+    let chip = panel.chip
+    output(chip, panel.light, false)
+    output(chip, panel.cs, true)
+    output(chip, panel.dc, true)
+    output(chip, panel.reset, false)
+    spi1_start(chip)
+    delay_ms(chip, 25)
+    write(chip, panel.reset, true)
+    delay_ms(chip, 125)
+    lcd_command(panel, 0x11, [])
+    delay_ms(chip, 125)
+    lcd_command(panel, 0x36, [0])
+    lcd_command(panel, 0x3a, [0x55])
+    lcd_command(panel, 0x21, [])
+    lcd_command(panel, 0x2a, [0, 0, 0, 239])
+    let first = panel.offset
+    let last = first + panel.rows - 1
+    lcd_command(panel, 0x2b, [(first >> 8).to_u8(), first.to_u8(), (last >> 8).to_u8(), last.to_u8()])
+    lcd_command(panel, 0x29, [])
+}
+
+pub fn Panel.begin(panel: Panel) needs { Registers } {
+    lcd_command(panel, 0x2c, [])
+    write(panel.chip, panel.cs, false)
+}
+pub fn Panel.pixel(panel: Panel, color: u16) needs { Registers } {
+    spi1_send(panel.chip, (color >> 8).to_u8())
+    spi1_send(panel.chip, color.to_u8())
+}
+pub fn Panel.finish(panel: Panel) needs { Registers } {
+    spi1_finish(panel.chip)
+    write(panel.chip, panel.cs, true)
+    write(panel.chip, panel.light, true)
+}

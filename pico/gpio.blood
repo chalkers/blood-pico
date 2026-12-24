@@ -1,0 +1,65 @@
+namespace pico
+
+// The only operations required of the CPU by these drivers.
+pub extern service Registers {
+    fn read(address: u32) -> i32 = "mm_read"
+    fn write(address: u32, value: i32) = "mm_write"
+}
+
+@derive(Copy, Eq)
+pub enum Chip { RP2040, RP2350 }
+
+fn reset_base(chip: Chip) -> u32 {
+    if chip == .RP2040 { 0x4000c000 } else { 0x40020000 }
+}
+fn release(chip: Chip, bits: i32) needs { Registers } {
+    let base = reset_base(chip)
+    Registers.write(base + 0x3000, bits)
+    loop { if (Registers.read(base + 8) & bits) == bits { break } }
+}
+
+pub fn init() -> Chip needs { Registers } {
+    // ARM CPUID.PartNo: Cortex-M0+ or Cortex-M33. Fail closed on other CPUs.
+    let part = (Registers.read(0xe000ed00) >> 4) & 0xfff
+    assert part == 0xc60 || part == 0xd21
+    let chip = if part == 0xc60 { Chip.RP2040 } else { Chip.RP2350 }
+    let blocks: i32 = if chip == .RP2040 { 0x200120 } else { 0x800240 }
+    release(chip, blocks)
+    start_time(chip)
+    chip
+}
+
+fn mux(chip: Chip, pin: u32, function: i32) needs { Registers } {
+    // The two Pico boards expose GPIO 0..29; never touch QSPI pads.
+    assert pin < 30
+    let io: u32 = if chip == .RP2040 { 0x40014000 } else { 0x40028000 }
+    let pads: u32 = if chip == .RP2040 { 0x4001c000 } else { 0x40038000 }
+    Registers.write(io + pin * 8 + 4, function)
+    Registers.write(pads + pin * 4 + 4, 0x52)
+}
+
+fn latch(chip: Chip, high: bool) -> u32 {
+    if chip == .RP2040 {
+        if high { 0xd0000014 } else { 0xd0000018 }
+    } else {
+        if high { 0xd0000018 } else { 0xd0000020 }
+    }
+}
+pub fn write(chip: Chip, pin: u32, high: bool) needs { Registers } {
+    assert pin < 30
+    Registers.write(latch(chip, high), 1i32 << pin.to_i32())
+}
+pub fn output(chip: Chip, pin: u32, high: bool) needs { Registers } {
+    // Set the latch before enabling the output to prevent a startup pulse.
+    write(chip, pin, high)
+    let enable: u32 = if chip == .RP2040 { 0xd0000024 } else { 0xd0000038 }
+    Registers.write(enable, 1i32 << pin.to_i32())
+    mux(chip, pin, 5)
+}
+
+test "SIO GPIO aliases differ between silicon generations" {
+    assert latch(.RP2040, true) == 0xd0000014
+    assert latch(.RP2040, false) == 0xd0000018
+    assert latch(.RP2350, true) == 0xd0000018
+    assert latch(.RP2350, false) == 0xd0000020
+}

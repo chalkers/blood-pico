@@ -1,0 +1,73 @@
+namespace metal
+
+// ST7789V2 on SPI1. Keep CS active until the final bit has left the shifter.
+fn command(op: i32, data: [i32]) needs { Bus } {
+    level(9, false)
+    level(8, false)
+    Bus.write(SPI + 8, op)
+    wait_clear(SPI + 12, 16)
+    level(8, true)
+    for b in data {
+        wait_set(SPI + 12, 2)
+        Bus.write(SPI + 8, b)
+    }
+    wait_clear(SPI + 12, 16)
+    level(9, true)
+}
+fn screen() needs { Bus } {
+    output(25, false)
+    output(13, false)
+    output(9, true)
+    output(8, true)
+    pin(10, 1, 0x56)
+    pin(11, 1, 0x56)
+    Bus.write(SPI + 16, 2) // 60 MHz, 16.67 ns per clock
+    Bus.write(SPI, 7)
+    Bus.write(SPI + 0x24, 2)
+    Bus.write(SPI + 4, 2)
+    delay(25000)
+    level(13, true)
+    delay(125000)
+    command(0x11, [])
+    delay(125000)
+    command(0x36, [0])
+    command(0x3a, [0x55])
+    command(0xb2, [12,12,0,0x33,0x33])
+    command(0xb7, [0x35])
+    command(0xbb, [0x19])
+    command(0xc0, [0x2c])
+    command(0xc2, [1])
+    command(0xc3, [0x12])
+    command(0xc4, [0x20])
+    command(0xc6, [0x0f])
+    command(0xd0, [0xa4,0xa1])
+    command(0xe0, [0xd0,4,13,17,19,0x2b,0x3f,0x54,0x4c,0x18,13,11,0x1f,0x23])
+    command(0xe1, [0xd0,4,12,17,19,0x2c,0x3f,0x44,0x51,0x2f,0x1f,0x1f,0x20,0x23])
+    command(0x21, [])
+    command(0x2a, [0,0,0,239])
+    command(0x2b, [0,20,1,43])
+    command(0x29, [])
+}
+
+fn present(dst: u32, started: bool) needs { Bus } {
+    if started {
+        wait_clear(DMA + 12, 0x4000000)
+        wait_clear(SPI + 12, 16)
+        level(9, true)
+        Bus.write(SPI + 4, 0)
+        Bus.write(SPI, 7)
+        Bus.write(SPI + 4, 2)
+        level(25, true)
+    }
+    command(0x2c, [])
+    Bus.write(SPI + 4, 0)
+    Bus.write(SPI, 15)
+    Bus.write(SPI + 4, 2)
+    level(9, false)
+    Bus.fence()
+    Bus.write(DMA, dst.to_i32())
+    Bus.write(DMA + 4, 0x40088008)
+    Bus.write(DMA + 8, 67200)
+    // DREQ_SPI1_TX = 26, increment read, 16-bit, enable channel 0.
+    Bus.write(DMA + 12, (26 << 17) | 0x15)
+}

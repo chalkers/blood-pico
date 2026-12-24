@@ -1,0 +1,44 @@
+namespace metal
+
+test "RGB565 fade never leaks between channels" {
+    for q in 0i32..257i32 {
+        for n in 0i32..32i32 {
+            let reduced = n * q / 256
+            assert dim(n << 11, q) == reduced << 11
+            assert dim(n, q) == reduced
+        }
+        for g in 0i32..64i32 {
+            assert dim(g << 5, q) == (g * q / 256) << 5
+        }
+    }
+}
+
+test "QMI sign extension and USB telemetry" {
+    assert signed_pair(255, 127) == 32767
+    assert signed_pair(0, 128) == -32768
+    assert signed_pair(255, 255) == -1
+    assert hex_word(0x6bb5) == 0x35626236
+    assert hex_word(-1) == 0x66666666
+}
+
+test "contact, continuous reports, swipe, tap and hold" {
+    let f = Touch {}
+    assert contact(mut f, 0, 161, 110, 16) == 0
+    assert contact(mut f, 40000, 36, 110, 18) == 0
+    assert contact(mut f, 90000, 36, 110, 1) == 1
+    assert !f.down && f.count == 1
+    assert contact(mut f, 300000, 20, 130, 16) == 0
+    assert contact(mut f, 400000, 206, 130, 18) == 0
+    assert contact(mut f, 440000, 206, 130, 1) == -1
+    assert contact(mut f, 500000, 120, 100, 16) == 0
+    assert contact(mut f, 1000000, 120, 100, 1) == 0
+    assert contact(mut f, 1200000, 120, 115, 16) == 0
+    assert contact(mut f, 1260000, 120, 115, 1) == 1
+    assert f.count == 4 && !f.down
+}
+
+test "tap through a timer wrap" {
+    let f = Touch {}
+    assert contact(mut f, 2147470000, 10, 10, 16) == 0
+    assert contact(mut f, -2147470000, 10, 10, 1) == 1
+}

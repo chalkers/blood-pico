@@ -1,0 +1,118 @@
+namespace afterlight
+
+// AFTERLIGHT / 240 x 280. All angles are in turns of 1024, amplitudes Q8.
+// Each job owns 20 scanlines. Both cores read the same immutable scene table.
+@overflow(wrap)
+fn wave(a: i32) -> i32 {
+    let q = (a & 1023) - 512
+    (q * (abs(q) - 512)) >> 8
+}
+@overflow(wrap)
+fn abs(a: i32) -> i32 { if a < 0 { -a } else { a } }
+fn lo(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+fn hi(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+fn sat(x: i32) -> i32 { lo(255, hi(0, x)) }
+@overflow(wrap)
+fn hash(x: i32) -> i32 {
+    let a = (x ^ (x >> 13)) * 73244475
+    let b = (a ^ (a >> 16)) * 73244475
+    (b ^ (b >> 15)) & 2147483647
+}
+@overflow(wrap)
+fn rgb(r: i32, g: i32, b: i32) -> i32 { (sat(r) << 16) | (sat(g) << 8) | sat(b) }
+@overflow(wrap)
+fn mix(a: i32, b: i32, k: i32) -> i32 {
+    let w = sat(k)
+    let rb = ((a & 0xff00ff) << 8) + ((b & 0xff00ff) - (a & 0xff00ff)) * w
+    let g = ((a & 0xff00) << 8) + ((b & 0xff00) - (a & 0xff00)) * w
+    ((rb >> 8) & 0xff00ff) | ((g >> 8) & 0xff00)
+}
+@overflow(wrap)
+fn pack(c: i32) -> u16 {
+    (((c >> 8) & 63488) | ((c >> 5) & 2016) | ((c >> 3) & 31)).to_u16()
+}
+@overflow(wrap)
+fn dot(mut p: [u16], base: i32, x: i32, y: i32, c: i32) {
+    if x >= 0 && x < 240 && y >= base && y < base + 20 {
+        p[((y - base) * 240 + x).to_u64()] = pack(c)
+    }
+}
+@overflow(wrap)
+fn stars(mut p: [u16], base: i32, t: i32, ax: i32, ay: i32, ceiling: i32, count: i32) {
+    for i in 1i32..count {
+        let n = hash(i * 719)
+        let layer = (n & 7) + 1
+        let y = (((n >> 11) + ((ay * layer) >> 4)) & 511) - 30
+        if y >= base - 2 && y < base + 22 && y < ceiling {
+            let x = (((n >> 3) + ((ax * layer + (t >> 3)) >> 4)) & 255) - 8
+            let light = 115 + ((wave(t * 2 + n) * 77) >> 8) + layer * 7
+            let c = mix(0x483b78, 0xd8ffff, light)
+            dot(mut p, base, x, y, c)
+            if layer == 8 && light > 195 {
+                let edge = mix(0x303065, 0xa0eafa, (light - 195) * 4)
+                dot(mut p, base, x + 1, y, edge)
+                dot(mut p, base, x - 1, y, edge)
+                dot(mut p, base, x, y - 1, edge)
+                dot(mut p, base, x, y + 1, edge)
+            }
+        }
+    }
+}
+
+// Reuse one scratch allocation for all worlds. Only scene changes write it.
+// Everything in here is invariant across time, motion and touch.
+@export("prepare_world")
+pub fn prepare(mut data: [u16], scene: i32) {
+    if data.len() != 67200 { return }
+    match scene {
+        0 => prepare_sky(mut data),
+        1 => prepare_orbit(mut data),
+        2 => prepare_ocean(mut data),
+        3 => prepare_road(mut data),
+        _ => prepare_pulse(mut data)
+    }
+}
+
+@overflow(wrap)
+@export("afterlight")
+pub fn paint(mut pixels: [u16], base: i32, scene: i32, t: i32, ax: i32, ay: i32, energy: i32, data: [u16]) {
+    if data.len() != 67200 { return }
+    // Establish the exact slice length once before the hot loops. Reject
+    // malformed jobs rather than speculating past a truncated framebuffer.
+    if base == -1 && scene == 4 {
+        if pixels.len() == 67200 { heart(mut pixels, t, ax, ay, energy) }
+        return
+    }
+    if pixels.len() != 4800 || base < 0 || base > 260 { return }
+    match scene {
+        0 => solstice(mut pixels, base, t, ax, ay, energy, data),
+        1 => halo(mut pixels, base, t, ax, ay, energy, data),
+        2 => pelagic(mut pixels, base, t, ax, ay, energy, data),
+        3 => redline(mut pixels, base, t, ax, ay, energy, data),
+        _ => pulse(mut pixels, base, t, ax, ay, energy, data)
+    }
+}
+
+pub fn main() {
+    let pixels = [0u16; 4800]
+    let data = [0u16; 67200]
+    prepare(mut data, 0)
+    paint(mut pixels, 0, 0, 0, 0, 0, 0, data)
+}
+
+test "fixed point and panel format" {
+    assert wave(0) == 0 && wave(256) == 256 && wave(768) == -256
+    assert pack(0xff0000) == 63488 && pack(0xffffff) == 65535
+    assert mix(0xffffff, 0x010101, 128) == 0x808080
+}
+
+test "every world fills a strip within bounds" {
+    let pixels = [0u16; 4800]
+    let data = [0u16; 67200]
+    for i in 0i32..5i32 {
+        prepare(mut data, i)
+        for j in 0i32..14i32 {
+            paint(mut pixels, j * 20, i, j * 531, 91 - j * 9, j * 10 - 82, 222, data)
+        }
+    }
+}

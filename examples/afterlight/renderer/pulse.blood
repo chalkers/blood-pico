@@ -1,0 +1,91 @@
+namespace afterlight
+
+@overflow(wrap)
+fn spark(mut p: [u16], x: i32, y: i32, hot: i32) {
+    if x >= 0 && x < 240 && y >= 0 && y < 280 {
+        let i = (y * 240 + x).to_u64()
+        let c = unpack(p[i])
+        p[i] = pack(rgb((c >> 16) + hot, ((c >> 8) & 255) + (hot >> 2), (c & 255) + (hot >> 2)))
+    }
+}
+
+// V — Pulse. A single post-pass after the strip barrier scatters particles
+// across the entire screen. Each point has a persistent identity, even when
+// the user pulls the heart apart and it reassembles in three dimensions.
+@overflow(wrap)
+fn heart(mut p: [u16], t: i32, ax: i32, ay: i32, energy: i32) {
+    let a = ax * 2 + (wave(t >> 1) >> 2)
+    let b = ay + (wave(t) >> 3)
+    let ca = wave(a + 256)
+    let sa = wave(a)
+    let cb = wave(b + 256)
+    let sb = wave(b)
+    let phase = (t * 7) & 1023
+    let beat = hi(0, hi(52 - (abs(phase - 116) >> 1), 31 - (abs(phase - 335) >> 1)))
+    for i in 1i32..5701i32 {
+        let n = hash(i * 31)
+        let l = hash(n + 37)
+        let theta = (l & 1023) + ((t + i * 9) >> 4)
+        let phi = (n >> 11) & 511
+        let sn = wave(theta)
+        let cos = wave(theta + 256)
+        let radius = 256 - ((phi * phi) >> 11) - (l >> 26)
+        let mx = (sn * sn * sn) >> 13
+        let my = 13 * cos - 5 * wave(theta * 2 + 256) - 2 * wave(theta * 3 + 256) - wave(theta * 4 + 256)
+        let xx = (mx * radius) >> 13
+        let yy = -((my * radius) >> 14)
+        let zz = (phi * (86 - (abs(yy) >> 1))) >> 10
+        let z = if (n & 1) == 0 { zz } else { -zz }
+        let rx = (xx * ca - z * sa) >> 8
+        let rz = (xx * sa + z * ca) >> 8
+        let ry = (yy * cb - rz * sb) >> 8
+        let depth = (yy * sb + rz * cb) >> 8
+        let scale = 307 + beat + depth
+        let scatter = ((n & 255) * energy) >> 9
+        let angle = (l >> 13) + t * 2
+        let x = 120 + ((rx * scale + wave(angle) * scatter) >> 8)
+        let y = 135 + ((ry * scale + wave(angle + 256) * scatter) >> 8)
+        let light = 64 + depth + (wave(t * 5 + l) >> 3) + (beat >> 1)
+        spark(mut p, x, y, hi(17, light * 2))
+        spark(mut p, x + 1, y, hi(8, light))
+        spark(mut p, x, y + 1, hi(8, light))
+        if i % 64 == 0 && light > 73 {
+            for k in 1i32..5i32 {
+                spark(mut p, x, y + k, light / k)
+                spark(mut p, x, y - k, light / k)
+                spark(mut p, x + k, y, light / k)
+                spark(mut p, x - k, y, light / k)
+            }
+        }
+    }
+}
+fn prepare_pulse(mut p: [u16]) {
+    for x in 0i32..240i32 {
+        let dx = x - 120
+        for row in 0i32..280i32 {
+            let y = row
+            let dy = y - 137
+            let d2 = dx * dx + dy * dy
+            let glow = hi(0, 169 - (d2 >> 6))
+            let ring = abs(d2 - 10800)
+            let c = rgb(9 + glow + (hash(y * 240 + x) & 7), 3 + (glow >> 4), 18 + (glow >> 2))
+            if ring < 120 && ((x + y) & 3) != 0 { c = 0x6e1233 }
+            p[(row * 240 + x).to_u64()] = pack(c)
+        }
+    }
+}
+
+@overflow(wrap)
+fn pulse(mut p: [u16], base: i32, t: i32, ax: i32, ay: i32, energy: i32, data: [u16]) {
+    // Only the particles move. Restore the procedural background, including
+    // the orbit and grain, from the read-only scratch buffer.
+    let first = (base * 240).to_u64()
+    for i in 0u64..4800u64 { p[i] = data[first + i] }
+    for i in 1i32..380i32 {
+        let n = hash(i * 1091)
+        let r = (((t * (1 + (i & 3)) >> 2) + n) & 127) + 45
+        let x = 120 + ((wave(n + (t >> 2)) * r) >> 8)
+        let y = 137 + ((wave(n + 256 + (t >> 2)) * r) >> 8)
+        dot(mut p, base, x, y, mix(0x73133a, 0xff8564, (r - 45) * 2))
+    }
+}

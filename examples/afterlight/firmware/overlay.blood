@@ -1,0 +1,119 @@
+namespace metal
+
+// Column masks, five columns of seven pixels per letter, A=1 through Z=26.
+fn glyph(letter: i32) -> i64 {
+    match letter {
+        1 => 0x3f912243f, // A
+        2 => 0x3693264ff, // B
+        3 => 0x2283060be, // C
+        4 => 0x3e83060ff, // D
+        5 => 0x4193264ff, // E
+        6 => 0x40912247f, // F
+        7 => 0x2e93260be, // G
+        8 => 0x7f102047f, // H
+        9 => 0x83fe080, // I
+        10 => 0x7e0204082, // J
+        11 => 0x41445047f, // K
+        12 => 0x102040ff, // L
+        13 => 0x7f404107f, // M
+        14 => 0x7f104107f, // N
+        15 => 0x3e83060be, // O
+        16 => 0x30912247f, // P
+        17 => 0x3d85160be, // Q
+        18 => 0x31953247f, // R
+        19 => 0x4693264b1, // S
+        20 => 0x4081fe040, // T
+        21 => 0x7e02040fe, // U
+        22 => 0x7c040417c, // V
+        23 => 0x7f041017f, // W
+        24 => 0x632820a63, // X
+        25 => 0x60203c860, // Y
+        26 => 0x61a3262c3, // Z
+        _ => 0
+    }
+}
+fn label(dst: u32, row: i32, letters: [i32], scale: i32, gap: i32, color: i32) needs { Bus } {
+    let advance = scale * 5 + gap
+    let left = (240 - letters.len().to_i32() * advance + gap) / 2
+    for letter in letters {
+        let bits = glyph(letter)
+        for i in 0i32..5i32 {
+            let col = (bits & 127).to_i32()
+            bits = bits >> 7
+            for j in 0i32..7i32 {
+                if (col & (64 >> j)) != 0 {
+                    let offset = ((row + j * scale) * 240 + left + i * scale).to_u32()
+                    let a = dst + 2 * offset
+                    Bus.put(a, color)
+                    if scale == 2 {
+                        Bus.put(a + 2, color)
+                        Bus.put(a + 480, color)
+                        Bus.put(a + 482, color)
+                    }
+                }
+            }
+        }
+        left = left + advance
+    }
+}
+fn dim(v: i32, q: i32) -> i32 {
+    // Isolate the channels: multiplying the packed red/blue pair causes
+    // red to bleed into blue at intermediate opacity.
+    ((((v & 63488) * q) >> 8) & 63488) | ((((v & 2016) * q) >> 8) & 2016) | (((v & 31) * q) >> 8)
+}
+@overflow(wrap)
+fn fade(dst: u32, top: i32, end: i32, k: i32, invert: bool) needs { Bus } {
+    for y in top..end {
+        let pos = if invert { end - y } else { y - top }
+        let weight = 256 - pos * k / (end - top)
+        let a = dst + y.to_u32() * 480
+        for i in 0u32..240u32 {
+            Bus.put(a + i * 2, dim(Bus.pixel(a + i * 2), weight))
+        }
+    }
+}
+fn caption(dst: u32, scene: i32, elapsed: i32, intro: bool, energy: i32) needs { Bus } {
+    let ttl: i32 = if intro { 4600 } else { 3000 }
+    let left = ttl - elapsed
+    if left <= 0 || energy > 128 { return }
+    let strength = if left < 400 { left * 220 / 400 } else { 220 }
+    fade(dst, 194, 280, strength, false)
+    if left <= 190 { return }
+    if intro {
+        fade(dst, 0, 60, strength, true)
+        label(dst, 24, [13,1,4,5,0,9,14,0,2,12,15,15,4], 1, 3, 65535)
+        label(dst, 218, [1,6,20,5,18,12,9,7,8,20], 2, 5, 65535)
+        label(dst, 246, [20,9,12,20,0,0,0,20,1,16,0,0,0,8,15,12,4], 1, 2, 0xff73)
+    } else {
+        match scene {
+            0 => label(dst, 230, [19,15,12,19,20,9,3,5], 2, 5, 65535), // SOLSTICE
+            1 => label(dst, 230, [8,1,12,15], 2, 5, 65535), // HALO
+            2 => label(dst, 230, [16,5,12,1,7,9,3], 2, 5, 65535), // PELAGIC
+            3 => label(dst, 230, [18,5,4,12,9,14,5], 2, 5, 65535), // REDLINE
+            _ => label(dst, 230, [16,21,12,19,5], 2, 5, 65535) // PULSE
+        }
+        let colors = [0xff0ai32,0x6ffe,0xfcbf,0xf9f5,0xfa68]
+        for j in 0i32..5i32 {
+            let c = if j == scene { colors[j.to_u64()] } else { 0x630e }
+            for i in 0i32..12i32 {
+                let addr = dst + (256 * 240 + 80 + j * 17 + i).to_u32() * 2
+                Bus.put(addr, c)
+                Bus.put(addr + 480, c)
+            }
+        }
+    }
+}
+@overflow(wrap)
+fn iris(dst: u32, prev: u32, x: i32, y: i32, elapsed: i32) needs { Bus } {
+    let r = elapsed * 380 / 530
+    for j in 0i32..280i32 {
+        let dy = (j - y) * (j - y) - r * r
+        for i in 0i32..240i32 {
+            let d = (i - x) * (i - x) + dy
+            let k = (j * 240 + i).to_u32() * 2
+            if d > 0 { Bus.put(dst + k, Bus.pixel(prev + k)) }
+            else if d > -4 * r { Bus.put(dst + k, 65535) }
+            else if d > -9 * r { Bus.put(dst + k, 0xf901) }
+        }
+    }
+}

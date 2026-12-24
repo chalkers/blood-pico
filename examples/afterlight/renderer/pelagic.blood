@@ -1,0 +1,136 @@
+namespace afterlight
+
+@overflow(wrap)
+fn unpack(c: u16) -> i32 {
+    let n = c.to_i32()
+    ((n & 63488) << 8) | ((n & 2016) << 5) | ((n & 31) << 3)
+}
+@overflow(wrap)
+fn veil(mut p: [u16], base: i32, x: i32, y: i32, c: i32, w: i32) {
+    if x >= 0 && x < 240 && y >= base && y < base + 20 {
+        let idx = ((y - base) * 240 + x).to_u64()
+        p[idx] = pack(mix(unpack(p[idx]), c, w))
+    }
+}
+
+// III — Pelagic. One contraction drives the bell, delayed through the
+// lengths of the individual filaments. No stored animation or sprites.
+@overflow(wrap)
+fn medusa(mut p: [u16], base: i32, t: i32, cx: i32, cy: i32, scale: i32, ink: i32, pearl: i32) {
+    if p.len() != 4800 { return }
+    let beat = wave(t * 2)
+    let width = scale + ((scale * beat) >> 11)
+    let height = (scale * 3 / 4) - ((scale * beat) >> 12)
+    for row in 0i32..20i32 {
+        let y = base + row
+        let dy = y - cy
+        let tail = dy * 48 / scale
+        if tail >= -8 && tail < 155 {
+            let sway = ((wave(t - tail * 5) + wave((t >> 1) - tail * 8)) * tail) >> 11
+            for k in -10i32..11i32 {
+                let len = 148 - abs(k) * 6 + (wave(k * 777) >> 4)
+                if tail < len {
+                    let phase = k * 269 + (t * 2) - tail * (10 + (k & 7))
+                    let curl = ((wave(phase) * (tail + 15)) >> 11) + (wave(phase * 2) >> 6)
+                    let x = cx + ((k * (86 - tail / 3) / 22 + curl + sway) * scale) / 48
+                    let glow = 208 - tail + (wave(k * 36 + t * 4 - tail * 29) >> 2)
+                    let core = mix(ink, pearl, (wave(phase) >> 1) + 117)
+                    // Clipped span: no per-tap coordinate checks. The falloff
+                    // is symmetric, so each pair shares a constant divisor.
+                    let r: i32 = if (k & 3) == 0 && scale > 30 { 4 } else { 2 }
+                    let first = hi(0, x - r)
+                    let stop = lo(240, x + r + 1)
+                    for col in first..stop {
+                        let d = abs(col - x)
+                        let w = if d == 0 { glow } else if d == 1 { glow >> 1 }
+                            else if d == 2 { glow / 5 } else if d == 3 { glow / 10 } else { glow / 17 }
+                        let at = (row * 240 + col).to_u64()
+                        p[at] = pack(mix(unpack(p[at]), core, w))
+                    }
+                }
+            }
+        }
+        if dy >= -height - 2 && dy <= scale / 3 {
+            let v = dy * 256 / height
+            let start = hi(0, cx - width - 2)
+            let end = lo(240, cx + width + 3)
+            for x in start..end {
+                let u = (x - cx) * 256 / width
+                let d = u * u + v * v
+                let frill = wave(u * 14 + t) >> 4
+                let lip = 51 - ((u * u) >> 10) + frill
+                if v <= lip && d <= 67400 {
+                    let ribs = wave((u * 9) + (wave(v * 2 + u) >> 1) + (t >> 1))
+                    let edge = hi(0, (d - 48500) >> 6)
+                    let trim = hi(0, 229 - abs(v - lip) * 8)
+                    let glint = hi(0, 230 - ((abs(u + 101) + abs(v + 171)) * 2))
+                    let bloom = hi(0, 245 - (abs(u) >> 1) - abs(v + 42) * 2)
+                    let white = hi(hi(edge, trim), hi(glint, bloom)) + (ribs >> 2)
+                    let c = mix(ink, pearl, white)
+                    let at = (row * 240 + x).to_u64()
+                    if (hash(x + y * 4723) & 127) < 3 { p[at] = pack(pearl) }
+                    else { p[at] = pack(mix(unpack(p[at]), c, 121 + (ribs >> 3) + (white >> 1))) }
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn prepare_ocean(mut data: [u16]) {
+    for y in 0i32..280i32 {
+        let fog = 315 - y
+        for x in 0i32..240i32 {
+            let i = y * 240 + x
+            let grain = hash(i) & 7
+            let green = 6 + (fog >> 4) + grain
+            let blue = 22 + (fog >> 3) + grain
+            data[i.to_u64()] = (green | (blue << 8)).to_u16()
+        }
+    }
+}
+@overflow(wrap)
+fn pelagic(mut p: [u16], base: i32, t: i32, ax: i32, ay: i32, energy: i32, data: [u16]) {
+    let cx = 118 + (ax >> 1) + (wave(t >> 1) >> 4)
+    let cy = 108 + (ay >> 1) + (wave(t * 2 + 190) >> 5) + (wave(t >> 1) >> 5)
+    // Across all 4,800 pixels in a strip there are only 244 distinct
+    // ray phases. Give each core a private 976-byte scanline cache.
+    let beams = [0i32; 244]
+    for col in 0i32..244i32 {
+        let ray = col - 4 - (base >> 2) + (ax >> 1)
+        let beam = wave(ray * 6 + t / 3) + wave(ray * 11 - (t >> 1)) + (wave(ray * 34 + t) >> 1)
+        beams[col.to_u64()] = beam + 625
+    }
+    for row in 0i32..20i32 {
+        let y = base + row
+        let fog2 = (315 - y) * (315 - y)
+        let distance = (y - cy) * (y - cy) + 1250
+        let offset = 4 - (row >> 2)
+        for x in 0i32..240i32 {
+            let glow = 340000 / ((x - cx) * (x - cx) + distance)
+            let shaft = (beams[(x + offset).to_u64()] * fog2) >> 20
+            let bg = data[(y * 240 + x).to_u64()].to_i32()
+            let red = (glow + 4) >> 4
+            let green = sat((bg & 255) + shaft * 2) >> 2
+            let blue = sat((bg >> 8) + shaft * 2 + glow) >> 3
+            p[(row * 240 + x).to_u64()] = ((red << 11) | (green << 5) | blue).to_u16()
+        }
+    }
+    medusa(mut p, base, t + 191, 35 + (ax >> 2) + (wave(t) >> 4), 159 + (wave(t + 256) >> 3), 22, 0x1c94f4, 0x70faff)
+    medusa(mut p, base, t + 663, 196 + (ax >> 2) + (wave(t + 97) >> 4), 65 + (wave(t) >> 3), 15, 0x208cea, 0xc2ffe9)
+    medusa(mut p, base, t, cx, cy, 51 + (energy >> 5), 0xc229fa, 0xfff3de)
+    medusa(mut p, base, t + 383, 213 + ax + (wave(t >> 1) >> 4), 223 + ay + (wave(t) >> 4), 29, 0x007ce3, 0x8dfffd)
+    for i in 1i32..251i32 {
+        let n = hash(i * 481)
+        let y = (((n >> 9) - ((t * (1 + (i & 3))) >> 4)) & 511) - 50
+        if y >= base - 2 && y < base + 22 {
+            let x = (n & 255) - 8 + (wave(t + n) >> 5) + ((ax * (i & 7)) >> 4)
+            let k = 129 + (wave(n + t * 3) >> 1)
+            veil(mut p, base, x, y, 0xc1ffff, k)
+            if (i & 7) == 0 {
+                veil(mut p, base, x + 1, y, 0xc1ffff, k >> 1)
+                veil(mut p, base, x, y - 1, 0xc1ffff, k >> 1)
+            }
+        }
+    }
+}

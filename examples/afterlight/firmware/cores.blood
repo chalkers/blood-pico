@@ -1,0 +1,114 @@
+namespace metal
+
+// No shared allocator, locks, or mutable job struct. The hardware FIFO
+// carries six words per frame. Even and odd strips never overlap.
+fn push(value: i32) needs { Bus } {
+    wait_set(SIO + 0x50, 2)
+    Bus.write(SIO + 0x54, value)
+    Bus.signal()
+}
+fn pop() -> i32 needs { Bus } {
+    wait_set(SIO + 0x50, 1)
+    Bus.read(SIO + 0x58)
+}
+fn launch() -> bool needs { Bus } {
+    Bus.write(0x4001a004, 0x1000000)
+    wait_set(0x40018004, 0x1000000)
+    Bus.write(0x4001b004, 0x1000000)
+    let start = us()
+    loop {
+        if age(start) > 50000 { return false }
+        if (Bus.read(SIO + 0x50) & 1) != 0 { break }
+    }
+    let hello = pop()
+    if hello != 0 { return false }
+    let seq = [0i32,0,1,0x20000000,0x20081000,Bus.worker_address()]
+    for v in seq {
+        if v == 0 { Bus.signal() }
+        push(v)
+        loop {
+            if age(start) > 100000 { return false }
+            if (Bus.read(SIO + 0x50) & 1) != 0 { break }
+        }
+        if pop() != v { return false }
+    }
+    true
+}
+fn strips(dst: i32, first: i32, step: i32, scene: i32, t: i32, x: i32, y: i32, boost: i32) needs { Bus } {
+    let row = first
+    loop {
+        if row >= 280 { break }
+        Bus.render(dst + row * 480, 4800, row, scene, t, x, y, boost, TABLE, 67200)
+        row = row + step
+    }
+}
+@export("blood_worker")
+pub fn worker() needs { Bus } {
+    loop {
+        let dst = pop()
+        if dst == 0 { return }
+        let scene = pop()
+        let t = pop()
+        let x = pop()
+        let y = pop()
+        let power = pop()
+        let start = us()
+        strips(dst, 20, 40, scene, t, x, y, power)
+        Bus.fence()
+        push(age(start))
+    }
+}
+fn render(dual: bool, addr: u32, scene: i32, t: i32, x: i32, y: i32, boost: i32) needs { Bus } {
+    // Both cores have joined the previous job. No DMA reads this region.
+    if Bus.read(STATE + 60) != scene + 1 {
+        Bus.prepare(TABLE, 67200, scene)
+        Bus.fence()
+        Bus.write(STATE + 60, scene + 1)
+    }
+    let dst = addr.to_i32()
+    if dual {
+        push(dst)
+        push(scene)
+        push(t)
+        push(x)
+        push(y)
+        push(boost)
+        let start = us()
+        strips(dst, 0, 40, scene, t, x, y, boost)
+        Bus.write(STATE + 48, age(start))
+        Bus.write(STATE + 52, pop())
+        Bus.fence()
+    } else {
+        strips(dst, 0, 20, scene, t, x, y, boost)
+    }
+    let post = us()
+    if scene == 4 { Bus.render(dst, 67200, -1, scene, t, x, y, boost, TABLE, 67200) }
+    Bus.write(STATE + 56, age(post))
+}
+
+// Render identical input samples into the back buffer, independent of USB,
+// sensors and the panel refresh limit. Durations are TIMER0 microseconds.
+fn benchmark(dual: bool, dst: u32, scene: i32) needs { Bus } {
+    let total = 0i32
+    let worst = 0i32
+    let a = 0i32
+    let b = 0i32
+    let post = 0i32
+    for i in 0i32..12i32 {
+        let start = us()
+        render(dual, dst, scene, 850 + i * 187, (i * 29 % 151) - 75, (i * 61 % 131) - 65, (i * 43) & 255)
+        let dt = age(start)
+        if dt > worst { worst = dt }
+        total = total + dt
+        a = a + Bus.read(STATE + 48)
+        b = b + Bus.read(STATE + 52)
+        post = post + Bus.read(STATE + 56)
+    }
+    report([scene, if dual { 2 } else { 1 }, total / 12, worst, a / 12, b / 12, post / 12])
+}
+@overflow(wrap)
+fn checksum(addr: u32) -> i32 needs { Bus } {
+    let sum = 0i32
+    for i in 0u32..67200u32 { sum = sum * 31 + Bus.pixel(addr + i * 2) }
+    sum
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "pico"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["mm_read", "mm_write"] }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "metal"
+    version: "0.1.0"
+    entry: "metal.main"
+    ffi: Ffi { symbols: ["mm_*", "blood_*", "afterlight", "prepare_world"] }
+}

@@ -1,0 +1,41 @@
+namespace pico
+
+// Blocking SPI1 for command-oriented peripherals. The panel demo uses
+// SCK=GP10, MOSI=GP11. No RX pin is needed for this write-only path.
+fn spi_base(chip: Chip) -> u32 {
+    if chip == .RP2040 { 0x40040000 } else { 0x40088000 }
+}
+
+pub fn spi1_start(chip: Chip) needs { Registers } {
+    let clk: u32 = if chip == .RP2040 { 0x40008000 } else { 0x40010000 }
+    let mask: i32 = if chip == .RP2040 { 0x20000 } else { 0x80000 }
+    Registers.write(clk + 0x48, 0x800)
+    release(chip, mask)
+    mux(chip, 10, 1)
+    mux(chip, 11, 1)
+    let spi = spi_base(chip)
+    Registers.write(spi + 4, 0)
+    Registers.write(spi + 16, 4) // clk_peri / 4
+    Registers.write(spi, 7)      // mode 0, 8-bit frames
+    Registers.write(spi + 4, 2)
+}
+pub fn spi1_send(chip: Chip, byte: u8) needs { Registers } {
+    let spi = spi_base(chip)
+    loop { if (Registers.read(spi + 12) & 2) != 0 { break } }
+    Registers.write(spi + 8, byte.to_i32())
+}
+pub fn spi1_finish(chip: Chip) needs { Registers } {
+    let spi = spi_base(chip)
+    loop { if (Registers.read(spi + 12) & 16) == 0 { break } }
+    // Incoming data is unused. Drain the FIFO and acknowledge RX overflow.
+    loop {
+        if (Registers.read(spi + 12) & 4) == 0 { break }
+        let _ = Registers.read(spi + 8)
+    }
+    Registers.write(spi + 0x20, 1)
+}
+
+test "SPI1 base is chip-specific" {
+    assert spi_base(.RP2040) == 0x40040000
+    assert spi_base(.RP2350) == 0x40088000
+}

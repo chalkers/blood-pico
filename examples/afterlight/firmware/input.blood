@@ -1,0 +1,199 @@
+namespace metal
+
+const I2C: u32 = 0x40098000
+const HEAD: u32 = 0x20030020
+const TAIL: u32 = 0x20030024
+const ERRORS: u32 = 0x20030028
+const QUEUE: u32 = 0x20030100
+const FALL21: i32 = 0x400000
+
+fn clear_status() needs { Bus } {
+    // IC_CLR_INTR is read-to-clear.
+    let _ = Bus.read(I2C + 0x40)
+}
+fn begin_bus(addr: i32) needs { Bus } {
+    Bus.write(I2C + 0x6c, 0)
+    Bus.write(I2C + 4, addr)
+    clear_status()
+    Bus.write(I2C + 0x6c, 1)
+}
+fn stop_seen() -> bool needs { Bus } {
+    let start = us()
+    loop {
+        let bits = Bus.read(I2C + 0x34)
+        if (bits & 64) != 0 || age(start) > 2500 {
+            Bus.write(I2C + 0x6c, 0)
+            clear_status()
+            return false
+        }
+        if (bits & 512) != 0 {
+            clear_status()
+            return true
+        }
+    }
+}
+fn write_reg(addr: i32, reg: i32, value: i32) needs { Bus } {
+    begin_bus(addr)
+    Bus.write(I2C + 16, reg)
+    Bus.write(I2C + 16, 512 | value)
+    let _ = stop_seen()
+}
+fn read_regs(addr: i32, reg: i32, mut data: [i32]) -> bool needs { Bus } {
+    let n = data.len()
+    if n == 0 || n > 12 { return false }
+    begin_bus(addr)
+    // CST816T expects a STOP between register selection and reading.
+    if addr == 0x15 {
+        Bus.write(I2C + 16, reg | 512)
+        if !stop_seen() { return false }
+    } else { Bus.write(I2C + 16, reg) }
+    for i in 0u64..n {
+        let cmd = 256i32
+        if i == 0 && addr != 0x15 { cmd = cmd | 1024 }
+        if i + 1 == n { cmd = cmd | 512 }
+        Bus.write(I2C + 16, cmd)
+    }
+    if !stop_seen() || Bus.read(I2C + 0x78) != n.to_i32() { return false }
+    for i in 0u64..n { data[i] = Bus.read(I2C + 16) & 255 }
+    true
+}
+fn identify(addr: i32, reg: i32) -> i32 needs { Bus } {
+    let data = [0i32]
+    if read_regs(addr, reg, mut data) { data[0] } else { 0 }
+}
+struct Sensors { imu: i32, touch: i32 }
+fn sensors() -> Sensors needs { Bus } {
+    pin(6, 3, 0x5a)
+    pin(7, 3, 0x5a)
+    pin(21, 5, 0x5a)
+    Bus.write(I2C + 0x6c, 0)
+    Bus.write(I2C, 0x165)
+    Bus.write(I2C + 0x1c, 144)
+    Bus.write(I2C + 0x20, 216)
+    Bus.write(I2C + 0xa0, 14)
+    Bus.write(I2C + 0x7c, 44)
+    output(22, false)
+    delay(15000)
+    level(22, true)
+    delay(75000)
+    let touch = identify(0x15, 0xa7)
+    if touch != 0 {
+        write_reg(0x15, 0xfe, 1)
+        write_reg(0x15, 0xfa, 0x61)
+    }
+    let imu: i32 = if identify(0x6b, 0) == 5 { 0x6b } else if identify(0x6a, 0) == 5 { 0x6a } else { 0 }
+    if imu != 0 {
+        write_reg(imu, 8, 0)
+        write_reg(imu, 2, 0x40)
+        write_reg(imu, 3, 0x16)
+        write_reg(imu, 4, 0x46)
+        write_reg(imu, 8, 3)
+    }
+    Bus.write(IO + 0x238, FALL21)
+    Bus.write(IO + 0x250, FALL21)
+    Bus.write(0xe000e100, 1 << 21)
+    Sensors { imu, touch }
+}
+fn abs(n: i32) -> i32 { if n < 0 { -n } else { n } }
+fn clamp(n: i32, low: i32, high: i32) -> i32 {
+    if n < low { low } else if n > high { high } else { n }
+}
+fn signed_pair(a: i32, b: i32) -> i32 { a + (if b < 128 { b } else { b - 256 }) * 256 }
+struct Motion { x: i32 = 0, y: i32 = 0, spin: i32 = 0 }
+fn motion(imu: i32, mut m: Motion) needs { Bus } {
+    if imu == 0 { return }
+    let data = [0i32; 12]
+    // Both sensors share I2C1. Mask just the GPIO bank while the foreground
+    // owns the bus; a latched falling edge will be serviced on re-enable.
+    Bus.write(0xe000e180, 1 << 21)
+    Bus.fence()
+    let ok = read_regs(imu, 0x35, mut data)
+    Bus.write(0xe000e100, 1 << 21)
+    if ok {
+        let ax = signed_pair(data[0], data[1])
+        let ay = signed_pair(data[2], data[3])
+        let spin = abs(signed_pair(data[6], data[7])) + abs(signed_pair(data[8], data[9])) + abs(signed_pair(data[10], data[11]))
+        m.x = (3 * m.x + clamp(ax / 89, -78, 78)) / 4
+        m.y = (3 * m.y + clamp(-ay / 105, -68, 68)) / 4
+        m.spin = clamp(spin / 170 - 16, 0, 230)
+    }
+}
+
+// Single producer / single consumer ring, independent of rendering cadence.
+@overflow(wrap)
+@export("blood_touch_irq")
+pub fn touch_irq() needs { Bus } {
+    Bus.write(IO + 0x238, FALL21)
+    let head = Bus.read(HEAD)
+    let buf = [0i32; 6]
+    if head - Bus.read(TAIL) >= 16 || !read_regs(0x15, 1, mut buf) {
+        Bus.write(ERRORS, Bus.read(ERRORS) + 1)
+        return
+    }
+    let entry = QUEUE + (head & 15).to_u32() * 16
+    Bus.write(entry, us())
+    Bus.write(entry + 4, ((buf[2] & 15) << 8) | buf[3])
+    Bus.write(entry + 8, ((buf[4] & 15) << 8) | buf[5])
+    Bus.write(entry + 12, (buf[2] >> 6) | ((buf[1] & 15) << 4) | (buf[0] << 8))
+    Bus.fence()
+    Bus.write(HEAD, head + 1)
+}
+struct Touch {
+    down: bool = false, x: i32 = 120, y: i32 = 140, sx: i32 = 0, sy: i32 = 0,
+    since: i32 = 0, last: i32 = 0, travel: i32 = 0, count: i32 = 0
+}
+@overflow(wrap)
+fn release(mut finger: Touch, now: i32) -> i32 {
+    finger.down = false
+    let held = now - finger.since
+    if held < 320000 && finger.travel < 18 { return 1 }
+    if held < 480000 && abs(finger.x - finger.sx) > 72 {
+        return if finger.x > finger.sx { -1 } else { 1 }
+    }
+    0
+}
+@overflow(wrap)
+fn contact(mut finger: Touch, now: i32, x: i32, y: i32, flags: i32) -> i32 {
+    if x >= 240 || y >= 280 { return 0 }
+    if (flags & 3) != 1 && ((flags & 240) != 0 || x != 0 || y != 0) {
+        if !finger.down {
+            finger.down = true
+            finger.sx = x
+            finger.sy = y
+            finger.travel = 0
+            finger.since = now
+            finger.count = finger.count + 1
+        }
+        finger.x = x
+        finger.y = y
+        finger.last = now
+        let moved = abs(x - finger.sx) + abs(y - finger.sy)
+        if moved > finger.travel { finger.travel = moved }
+    } else if finger.down { return release(mut finger, now) }
+    else if (flags >> 8) == 5 && now - finger.last > 210000 {
+        finger.x = x
+        finger.y = y
+        finger.last = now
+        finger.count = finger.count + 1
+        return 1
+    }
+    0
+}
+@overflow(wrap)
+fn sample(mut finger: Touch) -> i32 needs { Bus } {
+    let end = Bus.read(HEAD)
+    let action = 0i32
+    Bus.fence()
+    let tail = Bus.read(TAIL)
+    loop {
+        if tail == end { break }
+        let p = QUEUE + (tail & 15).to_u32() * 16
+        let event = contact(mut finger, Bus.read(p), Bus.read(p + 4), Bus.read(p + 8), Bus.read(p + 12))
+        if event != 0 { action = event }
+        tail = tail + 1
+    }
+    Bus.fence()
+    Bus.write(TAIL, tail)
+    if finger.down && age(finger.last) > 110000 { return release(mut finger, us()) }
+    action
+}

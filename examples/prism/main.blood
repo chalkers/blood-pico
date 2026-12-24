@@ -1,0 +1,52 @@
+namespace prism
+
+// Waveshare RP2350-Touch-LCD-2.8, ST7789T3. Display only: the two board
+// revisions use different touch ICs. Neither needs to be initialized here.
+fn panel_28() -> pico.Panel {
+    pico.Panel { chip: .RP2350, cs: 13, dc: 14, reset: 15, light: 16, rows: 320, offset: 0 }
+}
+
+@overflow(wrap)
+fn triangle(n: i32) -> i32 {
+    let v = n & 511
+    if v < 256 { v } else { 511 - v }
+}
+
+// Draw directly into the SPI FIFO, without allocating a framebuffer.
+@overflow(wrap)
+fn prism_color(x: i32, y: i32, phase: i32) -> u16 {
+    let u = x - 120
+    let v = y - 160
+    let bend = (u * u - v * v) >> 6
+    let hue = phase + y * 2 + x + triangle(bend + phase) + triangle((u * v) >> 5)
+    let red = triangle(hue) >> 3
+    let green = triangle(hue + 171) >> 2
+    let blue = triangle(hue + 341) >> 3
+    ((red << 11) | (green << 5) | blue).to_u16()
+}
+
+@export("blood_boot")
+pub fn boot() needs { pico.Registers } {
+    let chip = pico.init()
+    assert chip == .RP2350
+    let panel = panel_28()
+    panel.start()
+    for frame in 0i32..2147483647i32 {
+        let phase = (frame & 511) * 13
+        panel.begin()
+        for y in 0i32..320i32 {
+            for x in 0i32..240i32 {
+                panel.pixel(prism_color(x, y, phase))
+            }
+        }
+        panel.finish()
+    }
+}
+pub fn main() { provide { pico.Registers } { boot() } }
+
+test "waves wrap and the palette loops exactly" {
+    assert triangle(255) == 255 && triangle(256) == 255
+    assert triangle(-1) == 0
+    assert prism_color(120, 160, 0) == prism_color(120, 160, 512)
+    assert prism_color(10, 50, 0) != prism_color(10, 50, 13)
+}

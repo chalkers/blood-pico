@@ -1,0 +1,177 @@
+namespace afterlight
+
+// II — Halo. The atlas stores exact values, not a sampled approximation.
+// The sky and gas keep 24-bit colour until the last lighting operation.
+const NOISE: i32 = 20736
+const SKY: i32 = 37536
+const GAS: i32 = 48288
+const WAVES: i32 = 50336
+const RINGS: i32 = 51360
+const LIT: i32 = 51520
+const DARK: i32 = 51840
+const SKY565: i32 = 52160
+const GLOW: i32 = 57536
+
+@overflow(wrap)
+fn store_color(mut data: [u16], i: i32, c: i32) {
+    data[i.to_u64()] = c.to_u16()
+    data[(i + 1).to_u64()] = (c >> 16).to_u16()
+}
+@overflow(wrap)
+fn color_at(data: [u16], i: i32) -> i32 {
+    data[i.to_u64()].to_i32() | (data[(i + 1).to_u64()].to_i32() << 16)
+}
+@overflow(wrap)
+fn prepare_orbit(mut data: [u16]) {
+    // The largest possible (radius + 60)^2 is 142^2.
+    let r = 0i32
+    for i in 0i32..NOISE {
+        if (r + 1) * (r + 1) <= i { r += 1 }
+        data[i.to_u64()] = r.to_u16()
+    }
+    for y in 0i32..280i32 {
+        for cell in 0i32..60i32 {
+            let n = y * 337 + cell * 4
+            let a = (hash(n) & 15) | ((hash(n + 1) & 15) << 4)
+            let b = (hash(n + 2) & 15) | ((hash(n + 3) & 15) << 4)
+            data[(NOISE + y * 60 + cell).to_u64()] = (a | (b << 8)).to_u16()
+        }
+    }
+    // For dust > 55, tint is floor(k*x/128), so at most 2k+1 values
+    // occur per level. Squares pack these rows tightly without collisions.
+    for dust in 0i32..128i32 {
+        let k = hi(0, dust - 55)
+        let offset = if k == 0 { dust } else { 56 + k * k }
+        let col = mix(0x030617, 0x713885, dust)
+        for j in 0i32..=((k * 239) >> 7) {
+            let c = mix(col, 0x218aca, j)
+            store_color(mut data, SKY + 2 * (offset + j), c)
+            data[(SKY565 + offset + j).to_u64()] = pack(c)
+        }
+    }
+    for i in 0i32..6100i32 {
+        data[(GLOW + i).to_u64()] = sat(96000 / (i + 360) - 14).to_u16()
+    }
+    for i in 0i32..1024i32 {
+        let band = 124 + (wave(i) >> 2) + (wave(i * 3) >> 3) + (wave(i * 7) >> 4)
+        let gas = mix(0x384dbe, 0x48eed8, band)
+        if band > 170 { gas = mix(gas, 0xfff9cc, (band - 170) * 5) }
+        store_color(mut data, GAS + 2 * i, gas)
+        data[(WAVES + i).to_u64()] = (wave(i) + 256).to_u16()
+    }
+    for i in 11i32..60i32 {
+        let weight = if i < 39 { 216 - (i - 26) * (i - 26) / 2 } else { 124 }
+        let gap = (i >= 42 && i <= 44) || i == 55 || i == 56
+        let shade = if gap { 0 } else { weight + (hash(i) & 63) - 21 }
+        data[(RINGS + i).to_u64()] = shade.to_u16()
+    }
+    for i in 0i32..320i32 {
+        let c = mix(0x371d59, 0xffa068, i)
+        c = mix(c, 0xfffadd, (i - 140) * 2)
+        data[(LIT + i).to_u64()] = pack(c)
+        data[(DARK + i).to_u64()] = pack(mix(0x10102e, c, 45))
+    }
+}
+@overflow(wrap)
+fn orbital_wave(data: [u16], i: i32) -> i32 {
+    data[(WAVES + (i & 1023)).to_u64()].to_i32() - 256
+}
+@overflow(wrap)
+fn halo(mut p: [u16], base: i32, t: i32, ax: i32, ay: i32, energy: i32, data: [u16]) {
+    let cx = 120 + (ax >> 2)
+    let cy = 136 + (ay >> 2) + (wave(t >> 1) >> 5)
+    let slope = 89 + (wave(t >> 2) >> 3) + (ax >> 1)
+    let angle = 72 + (ay >> 1) + (wave(t >> 1) >> 4)
+    let sn = wave(slope)
+    let cs = wave(slope + 256)
+    let radius = 67 + (energy >> 4)
+    let limit = radius * radius
+    for row in 0i32..20i32 {
+        let y = base + row
+        let dy = y - cy
+        let bias = y + (wave(y * 4 + (t >> 2)) >> 3) - 45 + (ax >> 1)
+        let phase = y * 3 - t / 3
+        for x in 0i32..240i32 {
+            let dx = x - cx
+            let distance = dx * dx + dy * dy - limit
+            if distance <= 0 { continue }
+            let a = abs(bias - x + (orbital_wave(data, x * 7 + phase) >> 4))
+            let noise = data[(NOISE + y * 60 + (x >> 2)).to_u64()].to_i32()
+            let dust = hi(0, 112 - a) + ((noise >> ((x & 3) * 4)) & 15)
+            let k = dust - 55
+            let idx = if k <= 0 { dust } else { 56 + k * k + ((k * x) >> 7) }
+            let pixel = if distance >= 6100 { data[(SKY565 + idx).to_u64()] } else {
+                let shade = data[(GLOW + distance).to_u64()].to_i32()
+                pack(mix(color_at(data, SKY + idx * 2), 0x62eaff, shade))
+            }
+            p[(row * 240 + x).to_u64()] = pixel
+        }
+    }
+    stars(mut p, base, t, ax, ay, 280, 690)
+    let inner = (radius + 11) * (radius + 11)
+    let outer = (radius + 60) * (radius + 60)
+    let reach = ((radius + 60) * angle >> 8) + 1
+    for row in 0i32..20i32 {
+        let y = base + row - cy
+        let cap = limit - y * y
+        // Clip this scanline to the union of the planet and ring plane.
+        // Round outwards so truncating signed division never removes an edge.
+        let start = 0i32
+        let end = 240i32
+        if sn > 0 {
+            start = cx + (-reach * 256 - y * cs) / sn - 1
+            end = cx + ((reach + 1) * 256 - y * cs) / sn + 1
+            if cap >= 0 {
+                let span = data[cap.to_u64()].to_i32()
+                start = lo(start, cx - span)
+                end = hi(end, cx + span + 1)
+            }
+        }
+        for x in hi(0, start)..lo(240, end) {
+            let dx = x - cx
+            let u = (dx * cs - y * sn) >> 8
+            let v = (dx * sn + y * cs) >> 8
+            let sphere = cap - dx * dx
+            let dst = (row * 240 + x).to_u64()
+            if (sphere < 0 || v > 0) && abs(v) <= reach {
+                let depth = v * 256 / angle
+                let ring = depth * depth + u * u
+                if ring >= inner && ring < outer {
+                    let r = data[ring.to_u64()].to_i32() - radius
+                    let weight = data[(RINGS + r).to_u64()].to_i32()
+                    if weight != 0 {
+                        let shine = weight + (orbital_wave(data, t * 2 + r * 39 + u * 4) >> 4)
+                        let palette = if u > 0 && v < 0 && abs(u + depth) < radius { DARK } else { LIT }
+                        p[dst] = data[(palette + shine).to_u64()]
+                        continue
+                    }
+                }
+            }
+            if sphere < 0 { continue }
+            let z = data[sphere.to_u64()].to_i32()
+            let lat = v - ((z * angle) >> 8)
+            let light = -dx * 3 - y * 2 + z * 2
+            let c = 0x0a0729i32
+            if light > -42 {
+                let swirl = orbital_wave(data, 13 * u + t + lat * 8) + orbital_wave(data, 6 * u + (t >> 1) - lat * 33)
+                let storm = (lat * 24) + (swirl >> 4) + (orbital_wave(data, lat * 35 + u * 5 - t) >> 4)
+                let gas = color_at(data, GAS + 2 * (storm & 1023))
+                c = mix(c, gas, light + 42)
+                if light > 209 { c = mix(c, 0xfffcd9, light - 209) }
+            }
+            if lat > 2 && lat < 14 && u < 30 { c = mix(c, 0x170c3b, 144 - lat * 5) }
+            if z < 20 { c = mix(c, 0x87faff, (20 - z) * 10) }
+            p[dst] = pack(c)
+        }
+    }
+    let mx = cx + ((wave(t >> 1) * 100) >> 8)
+    let my = cy + ((wave(256 + (t >> 1)) * 93) >> 8)
+    for y in hi(-10, base - my)..lo(11, base + 20 - my) {
+        for x in -10i32..11i32 {
+            let d = x * x + y * y
+            if d <= 100 {
+                dot(mut p, base, mx + x, my + y, mix(0x150f36, 0xffeedb, 88 - x * 21 - y * 16 + (hash(d + y) & 31)))
+            }
+        }
+    }
+}

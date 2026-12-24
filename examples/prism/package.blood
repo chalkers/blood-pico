@@ -1,0 +1,6 @@
+Package {
+    name: "prism"
+    entry: "prism.main"
+    deps: [Dep { name: "pico", source: .Path { path: "../../pico" }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["blood_boot"] }
+}

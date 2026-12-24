@@ -1,0 +1,21 @@
+# Each target names a Blood workspace package, not a host binary.
+[pico-blink]
+chip = "rp2040"
+app = "blink"
+board = "Raspberry Pi Pico (non-W)"
+
+[pico2-blink]
+chip = "rp2350"
+app = "blink"
+board = "Raspberry Pi Pico 2 (non-W)"
+
+[prism]
+chip = "rp2350"
+app = "prism"
+board = "Waveshare RP2350-Touch-LCD-2.8"
+
+[afterlight]
+chip = "rp2350"
+app = "metal"
+board = "Waveshare RP2350-Touch-LCD-1.69"
+renderer = "afterlight"

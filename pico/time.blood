@@ -1,0 +1,36 @@
+namespace pico
+
+// All supported boards have a 12 MHz crystal. Start the microsecond timer
+// from clk_ref independently of the CPU's clock and the USB loader.
+fn start_time(chip: Chip) needs { Registers } {
+    let xosc: u32 = if chip == .RP2040 { 0x40024000 } else { 0x40048000 }
+    let clocks: u32 = if chip == .RP2040 { 0x40008000 } else { 0x40010000 }
+    Registers.write(xosc + 12, 47)
+    Registers.write(xosc, 0xfabaa0)
+    loop { if Registers.read(xosc + 4) < 0 { break } }
+    Registers.write(clocks + 0x34, if chip == .RP2040 { 256 } else { 65536 })
+    Registers.write(clocks + 0x30, 2)
+    loop { if (Registers.read(clocks + 0x38) & 4) != 0 { break } }
+    if chip == .RP2040 {
+        Registers.write(0x4005802c, 0x200 | 12)
+    } else {
+        Registers.write(0x4010801c, 12)
+        Registers.write(0x40108018, 1)
+    }
+}
+
+pub fn micros(chip: Chip) -> i32 needs { Registers } {
+    Registers.read(if chip == .RP2040 { 0x40054028 } else { 0x400b0028 })
+}
+@overflow(wrap)
+pub fn elapsed(start: i32, now: i32) -> i32 { now - start }
+
+pub fn delay_ms(chip: Chip, ms: i32) needs { Registers } {
+    assert ms >= 0 && ms <= 2147483
+    let t = micros(chip)
+    loop { if elapsed(t, micros(chip)) >= ms * 1000 { break } }
+}
+
+test "time wraps at the signed timer boundary" {
+    assert elapsed(2147483640, -2147483640) == 16
+}

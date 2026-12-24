@@ -1,0 +1,107 @@
+namespace metal
+
+// Keep time as wrapping microsecond deltas. Absolute timer values can roll
+// through bit 31 mid-gesture without changing any of the elapsed intervals.
+@overflow(wrap)
+@export("blood_boot")
+pub fn boot() needs { Bus } {
+    clocks()
+    for i in 0u32..256u32 { Bus.write(STATE + i * 4, 0) }
+    // Recover the flash firmware rather than hanging if either core stalls.
+    Bus.write(0x40018008, 0x1fffff3)
+    Bus.write(0x400d801c, 0)
+    Bus.write(0x400d8004, 6000000)
+    Bus.write(0x400d8000, 0x40000000)
+    usb_start()
+    screen()
+    let chips = sensors()
+    let dual = launch()
+    let cores: i32 = if dual { 2 } else { 1 }
+    let finger = Touch {}
+    let tilt = Motion {}
+    let scene = 0i32
+    let count = 0i32
+    let dst = FRONT
+    let last = us()
+    let intro = true
+    let auto = true
+    let since = 0i32
+    let idle = 0i32
+    let ix = 120i32
+    let iy = 140i32
+    let x = 0i32
+    let y = 0i32
+    let energy = 0i32
+    let phase = 870400i32
+    loop {
+        Bus.write(0x400d8004, 6000000)
+        let action = sample(mut finger)
+        let now = us()
+        let dt = now - last
+        last = now
+        let ms = clamp(dt / 1000, 0, 100)
+        since = clamp(since + ms, 0, 30000)
+        idle = clamp(idle + ms, 0, 30000)
+        motion(chips.imu, mut tilt)
+        let cmd = request_byte()
+        if cmd == 33 {
+            Bus.bootsel()
+            return
+        }
+        if cmd == 63 { report([scene, cores, count, dt, chips.imu * 256 + chips.touch, finger.count, Bus.read(ERRORS)]) }
+        if cmd == 109 { report([tilt.x, tilt.y, tilt.spin, finger.x, finger.y, Bus.read(HEAD), energy]) }
+        if cmd == 97 {
+            auto = true
+            idle = 0
+        }
+        if cmd == 112 { auto = false }
+        if cmd >= 49 && cmd <= 53 {
+            action = cmd - 49 - scene
+            auto = false
+        }
+        if cmd == 98 { benchmark(dual, dst, scene) }
+        if cmd == 118 || cmd == 99 || cmd == 119 {
+            render(dual, dst, scene, 1210, 0, 0, 0)
+            if cmd != 118 { caption(dst, scene, 1500, cmd == 119, 0) }
+            report([scene, checksum(dst)])
+        }
+        if finger.down || action != 0 { idle = 0 }
+        if auto && idle > 15500 {
+            action = 1
+            idle = 0
+        }
+        if action != 0 && (since >= 530 || intro || cmd >= 49 && cmd <= 53) {
+            scene = (scene + action + 5) % 5
+            since = 0
+            intro = false
+            ix = 120
+            iy = 140
+            if finger.count > 0 && now - finger.last >= 0 && now - finger.last < 200000 {
+                ix = finger.x
+                iy = finger.y
+            }
+        }
+        let hold = finger.down && now - finger.since > 170000
+        x = (x * 2 + (if hold { (finger.x - 120) * 3 / 4 } else { tilt.x })) / 3
+        y = (y * 2 + (if hold { (finger.y - 140) / 2 } else { tilt.y })) / 3
+        energy = (energy * 3 + (if hold { 255 } else { tilt.spin })) / 4
+        phase = (phase + ms * (120 + energy)) & 0x3fffffff
+        let prev = if dst == FRONT { BACK } else { FRONT }
+        render(dual, dst, scene, phase >> 10, x, y, energy)
+        caption(dst, scene, since, intro, energy)
+        if !intro && since < 530 && count != 0 { iris(dst, prev, ix, iy, since) }
+        present(dst, count != 0)
+        dst = prev
+        count = count + 1
+    }
+}
+
+// Compiler reachability roots only. The hardware enters these functions
+// independently via the vector table or the boot ROM's core 1 launch.
+pub fn main() {
+    provide { Bus } {
+        usb_irq()
+        touch_irq()
+        if Bus.read(SIO) == 1 { worker() } else { boot() }
+    }
+}

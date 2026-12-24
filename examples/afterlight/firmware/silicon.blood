@@ -1,0 +1,104 @@
+namespace metal
+
+// Only the address/CPU primitives and the ABI entry to the separately
+// compiled Blood scene module cross this boundary.
+extern service Bus {
+    fn read(addr: u32) -> i32 = "mm_read"
+    fn write(addr: u32, value: i32) = "mm_write"
+    fn pixel(addr: u32) -> i32 = "mm_pixel"
+    fn put(addr: u32, color: i32) = "mm_put"
+    fn fence() = "mm_fence"
+    fn signal() = "mm_sev"
+    fn irq_on() = "mm_irq_on"
+    fn irq_off() = "mm_irq_off"
+    fn worker_address() -> i32 = "mm_worker_address"
+    fn bootsel() = "mm_bootsel"
+    fn prepare(table: u32, size: i32, scene: i32) = "prepare_world"
+    fn render(addr: i32, count: i32, y: i32, scene: i32, t: i32, x: i32, tilt: i32, energy: i32, table: u32, size: i32) = "afterlight"
+}
+
+const SIO: u32 = 0xd0000000
+const CLK: u32 = 0x40010000
+const RESET: u32 = 0x40020000
+const IO: u32 = 0x40028000
+const PADS: u32 = 0x40038000
+const SPI: u32 = 0x40088000
+const DMA: u32 = 0x50000000
+const STATE: u32 = 0x20030000
+// 134,400 bytes, ending at 0x2002ed00, separate from both DMA buffers.
+const TABLE: u32 = 0x2000e000
+const FRONT: u32 = 0x20034000
+const BACK: u32 = 0x20055000
+
+fn wait_set(addr: u32, mask: i32) needs { Bus } {
+    loop { if (Bus.read(addr) & mask) == mask { break } }
+}
+fn wait_clear(addr: u32, mask: i32) needs { Bus } {
+    loop { if (Bus.read(addr) & mask) == 0 { break } }
+}
+fn reset(mask: i32) needs { Bus } {
+    Bus.write(RESET + 0x2000, mask)
+    Bus.write(RESET + 0x3000, mask)
+    wait_set(RESET + 8, mask)
+}
+fn pll(addr: u32, fb: i32, post: i32) needs { Bus } {
+    Bus.write(addr, 1)
+    Bus.write(addr + 8, fb)
+    Bus.write(addr + 4, 12)
+    loop { if Bus.read(addr) < 0 { break } }
+    Bus.write(addr + 12, post)
+    Bus.write(addr + 4, 4)
+}
+fn clocks() needs { Bus } {
+    Bus.write(CLK + 0x3c, 0)
+    wait_set(CLK + 0x44, 1)
+    Bus.write(CLK + 0x30, 0)
+    wait_set(CLK + 0x38, 1)
+    Bus.write(0x4004800c, 47)
+    Bus.write(0x40048000, 0xfabaa0)
+    loop { if Bus.read(0x40048004) < 0 { break } }
+    reset(0xc000)
+    // clk_sys at 144 MHz lets clk_usb divide PLL_SYS by 3 exactly.
+    // PLL_USB is then free to drive clk_peri at 120 MHz for SPI1.
+    pll(0x40050000, 120, 0x52000)
+    pll(0x40058000, 100, 0x52000)
+    Bus.write(CLK + 0x34, 65536)
+    Bus.write(CLK + 0x30, 2)
+    wait_set(CLK + 0x38, 4)
+    Bus.write(CLK + 0x40, 65536)
+    Bus.write(CLK + 0x3c, 1)
+    wait_set(CLK + 0x44, 2)
+    Bus.write(CLK + 0x48, 0x40)
+    Bus.write(CLK + 0x48, 0x840)
+    Bus.write(CLK + 0x64, 3 << 16)
+    Bus.write(CLK + 0x60, 0x20)
+    Bus.write(CLK + 0x60, 0x820)
+    // GPIO, pads, DMA, SPI1, I2C1, TIMER0, USBCTRL. No flash pins.
+    reset(0x10880264)
+    Bus.write(0x4010801c, 12)
+    Bus.write(0x40108018, 1)
+    Bus.write(0x40108034, 12)
+    Bus.write(0x40108030, 1)
+}
+
+fn us() -> i32 needs { Bus } { Bus.read(0x400b0028) }
+@overflow(wrap)
+fn age(start: i32) -> i32 needs { Bus } { us() - start }
+fn delay(micros: i32) needs { Bus } {
+    let start = us()
+    loop { if age(start) >= micros { break } }
+}
+
+fn pin(n: u32, function: i32, pad: i32) needs { Bus } {
+    Bus.write(IO + n * 8 + 4, function)
+    Bus.write(PADS + n * 4 + 4, pad)
+}
+fn level(n: i32, on: bool) needs { Bus } {
+    let reg: u32 = if on { 0x18 } else { 0x20 }
+    Bus.write(SIO + reg, 1i32 << n)
+}
+fn output(n: i32, on: bool) needs { Bus } {
+    level(n, on)
+    Bus.write(SIO + 0x38, 1i32 << n)
+    pin(n.to_u32(), 5, 0x52)
+}

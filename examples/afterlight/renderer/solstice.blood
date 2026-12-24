@@ -1,0 +1,116 @@
+namespace afterlight
+
+// I — Solstice. Each ridge has a different parallax baseline. The water
+// samples the silhouette in reverse, broken up by wind-driven wavelets.
+@overflow(wrap)
+fn ridge(x: i32) -> i32 {
+    (wave(x * 8) >> 4) + (wave(x * 19) >> 5) + (wave(x * 37) >> 6) + (wave(x * 81) >> 7) + (hash(x) & 3)
+}
+// Sky coordinates are relative to the sun. Store both checkerboard
+// phases of a mirrored half-sky so the low-bit dither stays identical.
+@overflow(wrap)
+fn prepare_sky(mut data: [u16]) {
+    for dy in -128i32..80i32 {
+        for parity in 0i32..2i32 {
+            for dx in 0i32..144i32 {
+                let level = dy + 110 + ((dx ^ dy ^ parity) & 1)
+                let c = if level < 65 { mix(0x09082b, 0x912872, level * 4) }
+                    else { mix(0x912872, 0xff593d, (level - 65) * 4) }
+                let shade = mix(c, 0xffae55, 481000 / (dx * dx + dy * dy + 600))
+                data[((dy + 128) * 288 + parity * 144 + dx).to_u64()] = pack(shade)
+            }
+        }
+    }
+    for k in 0i32..256i32 {
+        data[(59904 + k).to_u64()] = pack(mix(0xb53258, 0xff8457, k))
+        data[(60160 + k).to_u64()] = pack(mix(0x512059, 0xdb3b58, k))
+        data[(60416 + k).to_u64()] = pack(mix(0x231744, 0x6c224e, k))
+        data[(60672 + k).to_u64()] = pack(mix(0xfffee3, 0xffb236, k))
+    }
+}
+
+@overflow(wrap)
+fn solstice(mut p: [u16], base: i32, t: i32, ax: i32, ay: i32, energy: i32, data: [u16]) {
+    let sx = 113 + (ax >> 3)
+    let sy = 111 + (ay >> 3) + (wave(t >> 2) >> 6)
+    let sea = 164 + (ay >> 2)
+    let sun = 45 + (energy >> 4)
+    let split = lo(20, hi(0, sea - base))
+    let phase = ((sx ^ sy) & 1) * 144
+    for x in 0i32..240i32 {
+        let dx = x - sx
+        let hill = sea - 4 - abs(dx) * 3 / 7 + ridge(x + 71 + (ax >> 2))
+        let mid = sea + 12 - abs(dx) / 2 + ridge(x + 315 + (ax >> 1))
+        let near = sea + 34 - abs(dx) / 2 + ridge(x - 58 + ax)
+        let shore = 272 - abs(x - 94 - ax) / 3 + (ridge(x + ax) >> 1) + (ay >> 1)
+        let end = lo(20, hi(0, shore - base))
+        let top = lo(split, end)
+        for row in 0i32..top {
+            let y = base + row
+            let dy = y - sy
+            let key = if y >= near { 60416 + sat((y - near) * 6) }
+                else if y >= mid { 60160 + sat(153 - abs(dx) + y - mid) }
+                else if y >= hill { 59904 + sat(200 - abs(dx) * 2 + y - hill) }
+                else if dx * dx + dy * dy <= sun * sun && (dy < -7 || ((dy + 7) % 9) > (dy + 10) / 14) {
+                    60672 + sat((dy + 27) * 4)
+                } else { (dy + 128) * 288 + phase + abs(dx) }
+            p[(row * 240 + x).to_u64()] = data[key.to_u64()]
+        }
+        // Each even column writes a two-pixel wavelet. Clip its neighbour
+        // independently to preserve the full-resolution shoreline.
+        if (x & 1) == 0 && split < end {
+            for row in split..end {
+                let y = base + row
+                let h = y - sea
+                let c = 0i32
+                let noise = hash((x >> 2) + y * 7981 + (t >> 4))
+                let u = x + (wave(y * 49 - t) >> 4)
+                let w = wave(u * 12 + y * 89 + t) + wave(y * 177 - t * 2 + x * 4)
+                let ripple = ((w * (h + 16)) >> 10) + ((noise >> 5) & 7) - 3
+                let edge = abs(dx + ripple)
+                c = mix(0xd63866, 0x141443, h * 3 + abs(dx) + (w >> 3))
+                if sea - h + (ripple >> 1) > mid { c = mix(c, 0x421b52, 150) }
+                if sea - h + (ripple >> 1) > near { c = 0x23133f }
+                c = mix(c, 0xff572f, 235 - edge * 4 - h + (w >> 2))
+                if edge < 29 - (h >> 3) + (w >> 5) && w + (noise & 127) > h {
+                    c = mix(0xff9231, 0xfff9ab, w - h)
+                }
+                if (noise & 511) < 3 && w > 110 { c = 0xffb781 }
+                let i = (row * 240 + x).to_u64()
+                let pixel = pack(c)
+                p[i] = pixel
+                p[i + 1] = pixel
+            }
+        }
+        for row in end..20i32 {
+            let i = (row * 240 + x).to_u64()
+            p[i] = pack(0x0b0922)
+            if (x & 1) == 0 && row >= split { p[i + 1] = pack(0x0b0922) }
+        }
+    }
+    stars(mut p, base, t, ax, ay, 48 + (ay >> 3), 310)
+    // A small flock crosses the disc independently of the camera.
+    for i in 0i32..9i32 {
+        let x = ((t / 8 + i * 11) % 400) - 87
+        let y = 92 + abs(i - 5) * 5 + (wave(t + i * 31) >> 5) + (ay >> 2)
+        for j in -4i32..5i32 {
+            let v = (wave(t * 6 + i * 73) * abs(j)) >> 9
+            dot(mut p, base, x + j, y + v - (abs(j) & 2) / 2, 0x2a0c32)
+        }
+        dot(mut p, base, x, y + 1, 0x2a0c32)
+    }
+    // Wind-cut fir silhouettes on the near banks.
+    for i in 1i32..56i32 {
+        let n = hash(i * 3987)
+        let x = (n % 344) - 52 - ax
+        let height = hi(0, (abs(x - 112 + ax) - 63) / 2 + (n & 31))
+        let bottom = 273 - abs(x - 94 - ax) / 3 + (ridge(x + ax) >> 1) + (ay >> 1)
+        for row in 0i32..20i32 {
+            let a = base + row + height - bottom
+            if a >= 0 && a < height {
+                let wide = hi(0, (a * 3 + (a % 9) * 5 - 22) / 21)
+                for s in -wide..=wide { dot(mut p, base, x + s, base + row, 0x0b0922) }
+            }
+        }
+    }
+}

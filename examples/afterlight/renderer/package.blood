@@ -1,0 +1,6 @@
+Package {
+    name: "afterlight"
+    version: "0.1.0"
+    entry: "afterlight.main"
+    ffi: Ffi { symbols: ["afterlight", "prepare_world"] }
+}

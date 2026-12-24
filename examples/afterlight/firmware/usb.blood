@@ -1,0 +1,186 @@
+namespace metal
+
+// Minimal single-buffer CDC ACM device. All control replies fit in one
+// 64-byte packet; EP2 carries local one-byte commands and status lines.
+const USB: u32 = 0x50110000
+const DPR: u32 = 0x50100000
+const EP0: u32 = 0x50100100
+const TX: u32 = 0x501001c0
+const RX: u32 = 0x50100200
+const PENDING_ADDR: u32 = 0x20030000
+const LINE_DATA: u32 = 0x20030004
+const RX_PID: u32 = 0x20030008
+const TX_PID: u32 = 0x2003000c
+const REQUEST: u32 = 0x20030010
+const CONFIG: u32 = 0x20030014
+
+fn arm(buf: u32, value: i32) needs { Bus } {
+    // Make the buffer available only after the other fields have settled.
+    Bus.write(DPR + buf, value)
+    Bus.fence()
+    Bus.write(DPR + buf, value | 0x400)
+}
+fn recv() needs { Bus } {
+    let pid = Bus.read(RX_PID)
+    Bus.write(RX_PID, pid ^ 0x2000)
+    arm(0x94, 0x4040 | pid)
+}
+fn configure_usb(n: i32) needs { Bus } {
+    Bus.write(CONFIG, n)
+    Bus.write(RX_PID, 0)
+    Bus.write(TX_PID, 0)
+    Bus.write(DPR + 0x90, 0)
+    Bus.write(DPR + 0x94, 0)
+    if n == 1 {
+        // Enabled, IRQ per buffer, interrupt EP1 IN and bulk EP2 IN/OUT.
+        Bus.write(DPR + 8, (1i32 << 31) | 0x2c000180)
+        Bus.write(DPR + 16, (1i32 << 31) | 0x280001c0)
+        Bus.write(DPR + 20, (1i32 << 31) | 0x28000200)
+        recv()
+    } else {
+        Bus.write(DPR + 8, 0)
+        Bus.write(DPR + 16, 0)
+        Bus.write(DPR + 20, 0)
+    }
+}
+fn descriptor(code: i32) -> i32 needs { Bus } {
+    // USB little-endian descriptor words. No strings or heap in the ISR.
+    if code == 0x100 {
+        Bus.write(EP0, 0x02000112)
+        Bus.write(EP0 + 4, 0x40000002)
+        Bus.write(EP0 + 8, 0x00092e8a)
+        Bus.write(EP0 + 12, 0x01000101)
+        Bus.write(EP0 + 16, 0x100)
+        return 18
+    }
+    if code == 0x200 {
+        // Configuration, communications interface, header, ACM, union,
+        // notification endpoint, data interface and two bulk endpoints.
+        let words = [0x003e0209i32, -2147483390, 0x40964, 0x2020100,
+                     0x24050001, 0x4011000, 0x5020224, 0x1000624,
+                     0x3810507, 0x9100008, 0x2000104, 0xa,
+                     0x2020507, 0x7000040, 0x40028205, 0]
+        for i in 0u32..16u32 { Bus.write(EP0 + i * 4, words[i.to_u64()]) }
+        return 62
+    }
+    if code == 0x300 {
+        Bus.write(EP0, 0x04090304)
+        return 4
+    }
+    if code == 0x301 {
+        let product = [0x410322i32,0x740066,0x720065,0x69006c,0x680067,0x200074,0x65004d,0x610074,0x6c]
+        for i in 0u32..9u32 { Bus.write(EP0 + i * 4, product[i.to_u64()]) }
+        return 34
+    }
+    -1
+}
+fn setup_packet() needs { Bus } {
+    let packet = Bus.read(DPR)
+    let request = packet & 65535
+    let value = (packet >> 16) & 65535
+    let length = (Bus.read(DPR + 4) >> 16) & 65535
+    Bus.write(LINE_DATA, 0)
+    Bus.write(PENDING_ADDR, 0)
+    Bus.write(DPR + 0x80, 0)
+    Bus.write(DPR + 0x84, 0)
+    let n = 0i32
+    if request == 0x680 { n = descriptor(value) }
+    else if request == 0x500 { Bus.write(PENDING_ADDR, value + 1) }
+    else if request == 0x900 { configure_usb(value) }
+    else if request == 0x800 + 128 { Bus.write(EP0, Bus.read(CONFIG))
+        n = 1 }
+    else if request == 0x2021 && length == 7 {
+        Bus.write(LINE_DATA, 1)
+        arm(0x84, 0x6007)
+        return
+    } else if request == 0x21a1 {
+        Bus.write(EP0, 115200)
+        Bus.write(EP0 + 4, 0x80000)
+        n = 7
+    } else if request == 0x80 || request == 0x81 || request == 0x82 {
+        Bus.write(EP0, 0)
+        n = 2
+    } else if request != 0x2221 && request != 0x2321 && request != 0xb01 { n = -1 }
+    if n < 0 {
+        Bus.write(USB + 0x68, 3)
+        Bus.write(DPR + 0x80, 0x800)
+        Bus.write(DPR + 0x84, 0x800)
+    } else {
+        if n > length { n = length }
+        if (request & 128) != 0 { arm(0x84, 0x6040) }
+        arm(0x80, 0xe000 | n)
+    }
+}
+@export("blood_usb_irq")
+pub fn usb_irq() needs { Bus } {
+    let flags = Bus.read(USB + 0x98)
+    if (flags & 0x1000) != 0 {
+        Bus.write(USB + 0x50, 0x80000)
+        Bus.write(USB, 0)
+        Bus.write(PENDING_ADDR, 0)
+        Bus.write(LINE_DATA, 0)
+        configure_usb(0)
+    }
+    if (flags & 16) != 0 {
+        let done = Bus.read(USB + 0x58)
+        Bus.write(USB + 0x58, done)
+        if (done & 1) != 0 && Bus.read(PENDING_ADDR) != 0 {
+            Bus.write(USB, Bus.read(PENDING_ADDR) - 1)
+            Bus.write(PENDING_ADDR, 0)
+        }
+        if (done & 2) != 0 && Bus.read(LINE_DATA) != 0 {
+            Bus.write(LINE_DATA, 0)
+            arm(0x80, 0xe000)
+        }
+        if (done & 32) != 0 && Bus.read(CONFIG) == 1 {
+            if (Bus.read(DPR + 0x94) & 1023) > 0 { Bus.write(REQUEST, Bus.read(RX) & 255) }
+            recv()
+        }
+    }
+    if (flags & 0x10000) != 0 {
+        Bus.write(USB + 0x50, 0x20000)
+        setup_packet()
+    }
+}
+fn usb_start() needs { Bus } {
+    for i in 0u32..256u32 { Bus.write(DPR + 4 * i, 0) }
+    Bus.write(USB + 0x74, 9)
+    Bus.write(USB + 0x78, 12)
+    Bus.write(USB + 0x40, 1)
+    Bus.write(USB + 0x90, 0x11010)
+    Bus.write(0xe000e100, 1 << 14)
+    Bus.irq_on()
+    Bus.write(USB + 0x4c, 0x20010000)
+}
+fn request_byte() -> i32 needs { Bus } {
+    Bus.irq_off()
+    let r = Bus.read(REQUEST)
+    Bus.write(REQUEST, 0)
+    Bus.irq_on()
+    r
+}
+@overflow(wrap)
+fn hex_word(n: i32) -> i32 {
+    let word = 0i32
+    for i in 0i32..4i32 {
+        let d = (n >> (12 - 4 * i)) & 15
+        let ascii = if d < 10 { d + 48 } else { d + 87 }
+        word = word | (ascii << (i * 8))
+    }
+    word
+}
+fn report(values: [i32]) needs { Bus } {
+    if Bus.read(CONFIG) != 1 || (Bus.read(DPR + 0x90) & 0x400) != 0 { return }
+    Bus.write(TX, 0x4154454d) // META
+    let count = 4u32
+    for v in values {
+        if count > 52 { break }
+        Bus.write(TX + count, hex_word(v >> 16))
+        Bus.write(TX + count + 4, hex_word(v))
+        count = count + 8
+    }
+    Bus.write(TX + count, 10)
+    let pid = Bus.read(TX_PID)
+    Bus.write(TX_PID, pid ^ 0x2000)
+    arm(0x90, 0xc000 | pid | (count.to_i32() + 1))
+}

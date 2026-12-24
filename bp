@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Build and inspect bare-metal Blood programs for Pico boards."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+from tools import uf2
+
+ROOT = Path(__file__).resolve().parent
+BUILD = ROOT / 'build'
+TARGETS = tomllib.loads((ROOT / 'targets.toml').read_text())
+BLOOD = str(ROOT / '.tools/blood') if (ROOT / '.tools/blood').exists() else 'blood'
+PY = sys.executable
+
+
+def run(*argv, capture=False):
+    return subprocess.run(argv, cwd=ROOT, check=True, text=True,
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def compiler():
+    os.environ['BLOOD_TOOLCHAIN_AUTO'] = '0'
+    version = run(BLOOD, '--version', capture=True)
+    if not version.startswith('blood 0.0.21 '):
+        sys.exit('This LLVM adapter needs Blood 0.0.21. Run ./bp setup.')
+
+
+def compile_blood(pkg, roots, arm, work, renderer=False):
+    shards = work / (pkg + '-ir')
+    run(BLOOD, 'build', pkg + '.main', '--target', 'wasm32-unknown', '--emit', 'ir', '-o', shards)
+    names = roots if renderer else ['blood_' + n for n in roots]
+    matches = [p for p in shards.glob('*.ll')
+               if re.search(r'^define .*@' + names[0] + r'\(', p.read_text(), re.M)]
+    if len(matches) != 1:
+        sys.exit(f'Expected one source shard containing {names[0]}')
+    ir = work / (pkg + '.ll')
+    code = run('opt', '-S', '-passes=internalize,globaldce',
+               '-internalize-public-api-list=' + ','.join(names), matches[0], capture=True)
+    # Supply the ARM layout and instruction set via Clang, not Wasm attributes.
+    code = re.sub(r'^target (triple|datalayout) = .*', '', code, flags=re.M)
+    code = re.sub(r' "(target-cpu|target-features|wasm-export-name)"="[^"]*"', '', code)
+    code = re.sub(r' align 64 \{$', ' {', code, flags=re.M)
+    ir.write_text(code)
+    if renderer:
+        run(PY, 'tools/renderer.py', ir)
+    else:
+        run(PY, 'tools/entries.py', ir, pkg, *roots)
+    obj = work / (pkg + '.o')
+    run('clang', *arm, '-O3', '-Wno-override-module', '-fstack-usage', '-c', ir, '-o', obj)
+    return obj
+
+
+def build(name):
+    cfg = TARGETS[name]
+    chip = cfg['chip']
+    cpu = {'rp2040': 'cortex-m0plus', 'rp2350': 'cortex-m33'}[chip]
+    arm = ['--target=arm-none-eabi', '-mcpu=' + cpu, '-mthumb', '-mfloat-abi=soft', '-ffreestanding']
+    dest = BUILD / name
+    dest.mkdir(exist_ok=True)
+    print(f'Building {name} for {cfg["board"]}', flush=True)
+    with tempfile.TemporaryDirectory(dir=dest) as temp:
+        work = Path(temp)
+        roots = ['boot']
+        defines = ['-D' + chip.upper()]
+        extra = []
+        if 'renderer' in cfg:
+            if chip != 'rp2350':
+                sys.exit('Dual-core renderer requires RP2350')
+            defines.append('-DAFTERLIGHT')
+            roots.extend(['worker', 'usb_irq', 'touch_irq'])
+            extra.append(compile_blood(cfg['renderer'], ['afterlight', 'prepare_world'], arm, work, True))
+        main = compile_blood(cfg['app'], roots, arm, work)
+        start = work / 'start.o'
+        run('clang', *arm, *defines, '-c', 'arch/start.S', '-o', start)
+        elf = work / (name + '.elf')
+        run('ld.lld', '-T', 'arch/ram.ld', '-Map=' + str(work / 'link.map'), start, main, *extra, '-o', elf)
+        if run('llvm-nm', '-u', elf, capture=True).strip():
+            sys.exit('Unexpected external dependency in firmware')
+        binary = work / (name + '.bin')
+        run('llvm-objcopy', '-O', 'binary', elf, binary)
+        raw = binary.read_bytes()
+        data = uf2.encode(chip, raw)
+        uf2.check(chip, data)
+        artifact = work / (name + '.uf2')
+        artifact.write_bytes(data)
+        # Publish only complete builds, with the verified UF2 last.
+        for f in sorted(work.iterdir(), key=lambda p: p == artifact):
+            if f.is_file():
+                f.replace(dest / f.name)
+        print(f'{len(raw):,} bytes · SRAM only · build/{name}/{artifact.name}', flush=True)
+        return data
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('setup', help='Install pinned Blood under .tools (Linux x86-64)')
+    sub.add_parser('list', help='List supported build targets')
+    sub.add_parser('test', help='Run all tests, build every target and check RGB565 frames')
+    sub.add_parser('preview', help='Create a host contact sheet (requires Pillow)')
+    b = sub.add_parser('build', help='Compile RAM-only firmware without touching a board')
+    b.add_argument('target', choices=[*TARGETS, 'all'])
+    load = sub.add_parser('load', help='Build and copy to a mounted BOOTSEL volume')
+    load.add_argument('target', choices=TARGETS)
+    load.add_argument('mount', type=Path)
+    args = ap.parse_args()
+    if args.cmd == 'list':
+        for name, cfg in TARGETS.items():
+            print(f'{name:14} {cfg["chip"]:8} {cfg["board"]}')
+        return
+    if args.cmd == 'setup':
+        run('bash', 'tools/setup.sh')
+        return
+    BUILD.mkdir(exist_ok=True)
+    compiler()
+    if args.cmd == 'test':
+        run(BLOOD, 'check')
+        run(BLOOD, 'test')
+        run(PY, '-m', 'unittest', 'discover', '-s', 'tests')
+    if args.cmd in ('test', 'build'):
+        names = TARGETS if args.cmd == 'test' or args.target == 'all' else [args.target]
+        for name in names:
+            build(name)
+    if args.cmd in ('test', 'preview'):
+        run(BLOOD, 'build', 'afterlight', '--emit', 'cdylib', '-o', BUILD/'preview.so')
+        run(PY, 'tests/frames.py' if args.cmd == 'test' else 'tools/preview.py')
+    if args.cmd == 'load':
+        uf2.load(TARGETS[args.target]['chip'], build(args.target), args.mount)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.CalledProcessError as e:
+        sys.exit(e.returncode)
+    except (OSError, ValueError) as e:
+        sys.exit(str(e))
