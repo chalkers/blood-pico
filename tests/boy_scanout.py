@@ -18,7 +18,7 @@ LCD = 0x20034000
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--readback', choices=['byte', 'bit', 'none', 'stuck', 'missing'], default='byte')
+    parser.add_argument('--readback', choices=['byte', 'bit', 'none', 'slow', 'sdo', 'sda', 'stuck', 'missing'], default='byte')
     parser.add_argument('--hz', type=int, default=60)
     args = parser.parse_args()
     path = Path(__file__).resolve().parents[1] / 'build/blood-boy/blood-boy.uf2'
@@ -58,6 +58,7 @@ def main():
     # Different refresh indices within one update are a visible split.
     line_us = 1_000_000 / (args.hz * 344)
     reply = []
+    bits = []
     latched = 0
     reads = 0
     probing = False
@@ -72,6 +73,8 @@ def main():
             put(a, get(a) + step)
             if probing:
                 clock += step
+        elif a == SIO+4:
+            put(a, bits.pop(0))
         elif a == SPI+8:
             put(a, reply.pop(0))
             put(SPI+12, 3)
@@ -100,6 +103,14 @@ def main():
             put(a+8, 1 << (v & 3))
         elif a in (0x40050004, 0x40058004):
             put(a-4, get(a-4) | 0x80000000)
+        elif a == SIO+0x40 and v == 1 << 11:
+            # The software SPI reader released SDA at the end of the command.
+            probing = True
+            wire = {'sda':11, 'sdo':12}.get(args.readback, 0)
+            sample = int(clock / line_us) % 344
+            bits[:] = [((sample >> i) & 1) << wire for i in range(23,-1,-1)]
+            if wire:
+                reads += 1
         elif a in (SIO+0x18, SIO+0x20) and v & (1 << 14):
             data_mode = a == SIO+0x18
         elif a == SPI+8:
@@ -113,7 +124,9 @@ def main():
                     reads += 1
                     probing = True
                     latched = int(clock / line_us) % 344
-                    shift = {'byte':0, 'bit':7, 'none':8, 'stuck':0, 'missing':0}[args.readback]
+                    shift = {'bit':7, 'none':8}.get(args.readback, 0)
+                    if args.readback in ('sda','sdo') or (args.readback == 'slow' and get(SPI+16) != 120):
+                        latched = 0
                     if args.readback == 'stuck':
                         latched = 74
                     reply[:] = [0] + list((latched << shift).to_bytes(3,'big'))
@@ -156,9 +169,9 @@ def main():
                 offset += count
                 n -= count
 
-    for a in (TIMER, REQUEST, 0x40028238, SPI+8):
+    for a in (TIMER, REQUEST, 0x40028238, SPI+8, SIO+4):
         cpu.hook_add(uc.UC_HOOK_MEM_READ, read, begin=a, end=a)
-    for lo, hi in [(CLOCK,CLOCK+0x64), (0x40050000,0x40058010), (SIO+0x18,SIO+0x20),
+    for lo, hi in [(CLOCK,CLOCK+0x64), (0x40050000,0x40058010), (SIO+0x18,SIO+0x40),
                    (SPI+8,SPI+8), (DMA+12,DMA+12)]:
         cpu.hook_add(uc.UC_HOOK_MEM_WRITE, write, begin=lo,end=hi)
     cpu.emu_start(pc,0,count=250_000_000)

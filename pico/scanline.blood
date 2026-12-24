@@ -1,8 +1,8 @@
 namespace pico
 
-// RP2350 SPI1 with a separate SDO wire on GP12. GSCAN (0x45) returns the
-// panel's current scanline; sample all 24 clocks after the command so the
-// caller can validate the dummy-clock alignment before using the result.
+// RP2350 SPI1 / ST7789T3. Reads require a >=150 ns period (writes: 16 ns).
+// Keep raw bits: 0x45 has a dummy read in the command table but the serial
+// timing diagrams specify different dummy clocks depending on the register.
 fn exchange(spi: u32, byte: u8) -> i32 needs { Registers } {
     let start = micros(.RP2350)
     Registers.write(spi + 8, byte.to_i32())
@@ -13,25 +13,26 @@ fn exchange(spi: u32, byte: u8) -> i32 needs { Registers } {
     Registers.read(spi + 8) & 255
 }
 
-/// Call only between completed blits, with an idle SPI bus in 8-bit mode.
-/// Transfer register reads at 5 MHz, then restore the previous prescaler.
-pub fn Panel.scan_sample(panel: Panel) -> i32 needs { Registers } {
-    assert panel.chip == .RP2350
+// Hardware SPI on GP12. Three settings: 5 MHz, 1 MHz, 1 MHz with SDO
+// biased high instead of low. A floating line follows the pull direction.
+fn spi_read(panel: Panel, op: u8, length: i32, mode: i32) -> i32 needs { Registers } {
     let spi = spi_base(panel.chip)
-    mux(panel.chip,12,1)
-    spi1_finish(panel.chip)
     let divider = Registers.read(spi + 16)
+    let pad = Registers.read(0x40038030)
+    mux(panel.chip,12,1)
+    Registers.write(0x40038034, if mode == 2 { 0x5a } else { 0x56 })
     Registers.write(spi + 4,0)
-    Registers.write(spi + 16,24)
+    Registers.write(spi + 16,if mode == 0 { 24 } else { 120 })
     Registers.write(spi + 4,2)
     write(panel.chip,panel.dc,false)
     write(panel.chip,panel.cs,false)
     let sample = -1i32
-    if exchange(spi,0x45) >= 0 {
+    if exchange(spi,op) >= 0 {
         spi1_finish(panel.chip)
+        Registers.write(0x40038030,pad | 128) // release MOSI for turnaround
         write(panel.chip,panel.dc,true)
         sample = 0
-        for _ in 0i32..3i32 {
+        for _ in 0i32..length {
             let b = exchange(spi,0)
             if b < 0 {
                 sample = -1
@@ -43,8 +44,58 @@ pub fn Panel.scan_sample(panel: Panel) -> i32 needs { Registers } {
     spi1_finish(panel.chip)
     write(panel.chip,panel.cs,true)
     write(panel.chip,panel.dc,true)
+    Registers.write(0x40038030,pad)
     Registers.write(spi + 4,0)
     Registers.write(spi + 16,divider)
     Registers.write(spi + 4,2)
+    sample
+}
+
+// Independent slow read path for panel variants wired with bidirectional
+// SDA. Release GP11 *before* the last falling SCK edge of the command.
+fn gpio_read(panel: Panel, op: u8, length: i32, line: i32) -> i32 needs { Registers } {
+    output(.RP2350,10,false)
+    output(.RP2350,11,false)
+    Registers.write(0xd0000040,1 << 12)
+    mux(.RP2350,12,5)
+    write(.RP2350,panel.dc,false)
+    write(.RP2350,panel.cs,false)
+    for i in 0i32..8i32 {
+        write(.RP2350,11,(op.to_i32() & (128 >> i)) != 0)
+        Registers.fence()
+        write(.RP2350,10,true)
+        if i == 7 { Registers.write(0xd0000040,1 << 11) }
+        Registers.fence()
+        write(.RP2350,10,false)
+    }
+    write(.RP2350,panel.dc,true)
+    let sample = 0i32
+    for _ in 0i32..(length * 8) {
+        write(.RP2350,10,true)
+        Registers.fence()
+        sample = (sample << 1) | ((Registers.read(0xd0000004) >> line) & 1)
+        write(.RP2350,10,false)
+        Registers.fence()
+    }
+    write(.RP2350,panel.cs,true)
+    Registers.write(0xd0000040,1 << 10)
+    mux(.RP2350,10,1)
+    mux(.RP2350,11,1)
+    sample
+}
+
+/// Idle, 8-bit SPI1 only. The fixed GP10/11/12 wiring is specific to this bus.
+/// Read-only command allowlist: power, pixel format and current scanline.
+pub fn Panel.read_display(panel: Panel, op: u8, mode: i32) -> i32 needs { Registers } {
+    assert panel.chip == .RP2350 && mode >= 0 && mode <= 4
+    assert op == 0x45 || op == 0x0a || op == 0x0c
+    let length: i32 = if op == 0x45 { 3 } else { 1 }
+    spi1_finish(panel.chip)
+    let pin = Registers.read(0x40028064)
+    let pad = Registers.read(0x40038034)
+    let sample = if mode < 3 { spi_read(panel,op,length,mode) }
+        else { gpio_read(panel,op,length,if mode == 3 { 12 } else { 11 }) }
+    Registers.write(0x40028064,pin)
+    Registers.write(0x40038034,pad)
     sample
 }

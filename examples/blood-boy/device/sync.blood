@@ -4,7 +4,7 @@ namespace boy
 // The board has no separate TE pin. Probe SDO once and fail open if the
 // returned scanline doesn't advance like a real 320-row panel.
 struct Sync {
-    shift: i32 = -2, line: i32 = -1, reads: i32 = 0,
+    mode: i32 = 0, shift: i32 = -2, line: i32 = -1, reads: i32 = 0,
     waits: i32 = 0, waited: i32 = 0, max_wait: i32 = 0, failures: i32 = 0
 }
 fn plausible(a: i32, b: i32, dt: i32) -> bool {
@@ -25,21 +25,41 @@ fn pause_us(n: i32) needs { pico.Registers } {
     let start = pico.micros(.RP2350)
     loop { if pico.elapsed(start,pico.micros(.RP2350)) >= n { break } }
 }
+struct Samples { a: i32, b: i32, c: i32, dt1: i32, dt2: i32 }
+fn sample_panel(panel: pico.Panel, mode: i32) -> Samples needs { pico.Registers } {
+    let a = panel.read_display(0x45,mode)
+    let t0 = pico.micros(.RP2350)
+    pause_us(650)
+    let b = panel.read_display(0x45,mode)
+    let t1 = pico.micros(.RP2350)
+    pause_us(650)
+    let c = panel.read_display(0x45,mode)
+    let t2 = pico.micros(.RP2350)
+    Samples { a,b,c,dt1: pico.elapsed(t0,t1),dt2: pico.elapsed(t1,t2) }
+}
 fn calibrate(panel: pico.Panel, mut sync: Sync) needs { pico.Registers } {
-    // Retry once if the samples happened to straddle the frame wrap.
-    for _ in 0i32..2i32 {
-        let a = panel.scan_sample()
-        let t0 = pico.micros(.RP2350)
-        pause_us(650)
-        let b = panel.scan_sample()
-        let t1 = pico.micros(.RP2350)
-        pause_us(650)
-        let c = panel.scan_sample()
-        let t2 = pico.micros(.RP2350)
-        sync.reads += 3
-        sync.shift = alignment(a,b,c,pico.elapsed(t0,t1),pico.elapsed(t1,t2))
-        if sync.shift >= 0 { return }
+    for mode in 0i32..5i32 {
+        // Retry a triplet that may have straddled the frame wrap.
+        for _ in 0i32..2i32 {
+            let s = sample_panel(panel,mode)
+            sync.reads += 3
+            sync.shift = alignment(s.a,s.b,s.c,s.dt1,s.dt2)
+            if sync.shift >= 0 {
+                sync.mode = mode
+                return
+            }
+            if s.a == s.b && s.b == s.c { break }
+        }
     }
+}
+
+// Explicit probes are separate from the active schedule: changing a test
+// setting must not silently change which wire the game uses afterwards.
+fn probe(panel: pico.Panel, mode: i32) needs { pico.Registers, metal.Bus } {
+    let power = panel.read_display(0x0a,mode)
+    let format = panel.read_display(0x0c,mode)
+    let s = sample_panel(panel,mode)
+    metal.report([power,format,s.a,s.b,s.c,s.dt1,s.dt2])
 }
 
 // Start before the affected rows or just after them. Leave margin for the
@@ -57,7 +77,7 @@ fn schedule(panel: pico.Panel, mut sync: Sync, top: i32, end: i32) needs { pico.
     let start = pico.micros(.RP2350)
     let first = true
     loop {
-        let raw = panel.scan_sample()
+        let raw = panel.read_display(0x45,sync.mode)
         sync.reads += 1
         let line = (raw >> sync.shift) & 65535
         sync.line = line

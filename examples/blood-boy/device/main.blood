@@ -57,8 +57,12 @@ pub fn boot() needs { metal.Bus, pico.Registers, Core } {
             let state = metal.Bus.read(CART + 65544)
             metal.report([frames,state & 65535,pad,contacts,last,errors,result])
         }
-        // 'v': update count, pixels and elapsed microseconds of the last
-        // changed frame, peak time since the last query (excluding startup).
+        // D..H capture raw registers; C explicitly rechecks a warmed-up panel.
+        if cmd >= 68 && cmd <= 72 { probe(panel,cmd-68) }
+        if cmd == 67 { calibrate(panel,mut sync) }
+        if cmd == 67 || cmd == 77 {
+            metal.report([sync.mode,sync.shift,sync.reads,sync.line,sync.waits,sync.failures,frames])
+        }
         if cmd == 113 {
             metal.report([sync.shift,sync.line,sync.reads,sync.waits,sync.waited,sync.max_wait,sync.failures])
         }

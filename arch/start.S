@@ -129,6 +129,7 @@ entry __blood_trap_assertion_failed_id
 entry __blood_trap_bounds_check_id
 entry __blood_trap_division_by_zero_id
 entry __blood_trap_integer_overflow_id
+entry __blood_trap_shift_out_of_bounds_id
 entry fault
     cpsid i
     b fault
