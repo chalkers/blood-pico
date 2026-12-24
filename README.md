@@ -26,7 +26,7 @@ You can also use `./bp load pico-blink /path/to/RPI-RP2` to rebuild, validate an
 | --- | --- | --- | --- |
 | [`pico-blink`](examples/blink/main.blood) | Pico · RP2040 | GPIO 25 double blink | Cross-built |
 | [`pico2-blink`](examples/blink/main.blood) | Pico 2 · RP2350 | Same source, Cortex-M33 | Cross-built |
-| [`prism`](examples/prism/main.blood) | Waveshare RP2350-Touch-LCD-2.8 | 240 × 320 procedural colour field over SPI1 + DMA | Original tested; DMA emulated |
+| [`prism`](examples/prism/main.blood) | Waveshare RP2350-Touch-LCD-2.8 | 240 × 320 procedural colour field over SPI1 + DMA | Hardware verified |
 | [`afterlight`](docs/afterlight.md) | Waveshare RP2350-Touch-LCD-1.69 | Five interactive scenes, touch, motion, DMA and USB | Hardware verified |
 
 Blink targets are for **non-W** boards. The wireless variants use a different LED controller. Prism is display-only; it does not assume a touch-controller revision. See [board wiring and limits](docs/boards.md).

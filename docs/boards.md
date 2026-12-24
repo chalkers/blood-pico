@@ -28,8 +28,8 @@ cores are supported. Pico W and Pico 2 W route their LED through the radio.
 | Motion | Not used | QMI8658, I²C1 0x6B or 0x6A |
 
 [Prism](../examples/prism/main.blood) is a display test based on the
-[2.8″ schematic][schematic]. Its original blocking build displayed the colour
-field on hardware. The accelerated build uses the same pins with a 150 MHz
+[2.8″ schematic][schematic]. Both the original blocking build and the
+accelerated DMA build ran on the 2.8″ board. The latter uses a 150 MHz
 CPU, 120 MHz peripheral clock and 60 MHz SPI1. One DMA transfer carries all
 76,800 RGB565 pixels, while the CPU draws into a second buffer. The raw bus
 limit is 48.8 FPS before overhead, not a hardware frame-rate measurement.
