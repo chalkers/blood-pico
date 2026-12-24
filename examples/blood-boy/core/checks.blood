@@ -1,0 +1,59 @@
+namespace dmg
+
+test "touch maps to all eight active-low JOYP switches" {
+    assert hit(202,249) == 1 && hit(154,266) == 2
+    assert hit(104,297) == 4 && hit(151,297) == 8
+    assert hit(80,268) == 16 && hit(13,268) == 32
+    assert hit(48,240) == 64 && hit(48,295) == 128
+    assert hit(48,268) == 0 && hit(120,120) == 0
+    assert joy(32,16) == 238 && joy(16,1) == 222
+    assert joy(48,255) == 255
+}
+
+test "add, carry, subtraction, compare and BCD correction" {
+    let s = Cpu { a: 0x99 }
+    alu(mut s,0,1)
+    daa(mut s)
+    assert s.a == 0 && s.f == (Z | C)
+    alu(mut s,1,15)
+    assert s.a == 16 && s.f == H
+    alu(mut s,2,17)
+    assert s.a == 255 && s.f == (N | H | C)
+    alu(mut s,7,255)
+    assert s.a == 255 && s.f == (Z | N)
+}
+
+test "DI, EI delay, HALT and VBlank interrupt return" {
+    let m = [0u8;65792]
+    let s = Cpu {}
+    // EI; HALT; INC A; HALT. The VBlank vector is RETI.
+    m[256] = 251
+    m[257] = 118
+    m[258] = 60
+    m[259] = 118
+    m[64] = 217
+    m[65535] = 1
+    m[65344] = 128
+    emulate(mut s,mut m)
+    assert s.pc == 260 && s.sp == 65534 && s.a == 2 && s.halted == 1
+}
+
+test "base and CB opcode coverage, excluding the eleven illegal encodings" {
+    let m = [0u8;65792]
+    for op in 0i32..256i32 {
+        let s = Cpu {}
+        m[256] = op.to_u8()
+        m[257] = 0
+        let cycles = step(mut s,mut m)
+        let illegal = match op {
+            211 | 219 | 221 | 227 | 228 | 235 | 236 | 237 | 244 | 252 | 253 => true,
+            _ => false
+        }
+        assert (s.bad != 0) == illegal && cycles >= 1 && cycles <= 6
+        let cb = Cpu {}
+        m[256] = 203
+        m[257] = op.to_u8()
+        let elapsed = step(mut cb,mut m)
+        assert elapsed >= 2 && elapsed <= 4 && cb.pc == 258 && cb.bad == 0
+    }
+}

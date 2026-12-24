@@ -29,9 +29,17 @@ You can also use `./bp load pico-blink /path/to/RPI-RP2` to rebuild, validate an
 | [`pico-blink`](examples/blink/main.blood) | Pico · RP2040 | GPIO 25 double blink | Cross-built |
 | [`pico2-blink`](examples/blink/main.blood) | Pico 2 · RP2350 | Same source, Cortex-M33 | Cross-built |
 | [`prism`](examples/prism/main.blood) | Waveshare RP2350-Touch-LCD-2.8 | 240 × 320 procedural colour field over SPI1 + DMA | Hardware verified |
+| [`blood-boy`](examples/blood-boy/) | Waveshare RP2350-Touch-LCD-2.8 | DMG emulator with on-screen controls; supply a 32 KiB ROM | ARM core tested under Unicorn |
 | [`afterlight`](docs/afterlight.md) | Waveshare RP2350-Touch-LCD-1.69 | Five interactive scenes, touch, motion, DMA and USB | Hardware verified |
 
 Blink targets are for **non-W** boards. The wireless variants use a different LED controller. Prism is display-only; it does not assume a touch-controller revision. See [board wiring and limits](docs/boards.md).
+
+## Blood Boy
+
+`./bp build blood-boy --rom /path/to/2048.gb` builds a RAM-only handheld.
+The cartridge stays local. See [Blood Boy](examples/blood-boy/README.md)
+for the homebrew source, touchscreen controls, optional user-supplied button
+effect and emulator limits. Without a ROM the build only compiles the core.
 
 ## Writing Blood
 

@@ -18,8 +18,14 @@ def header(chip, i, count):
             PAYLOAD, i, count, FAMILIES[chip][0])
 
 
-def encode(chip, binary):
-    if not 0 < len(binary) <= CODE_LIMIT:
+def limit(chip, cartridge):
+    if cartridge and chip != 'rp2350':
+        raise ValueError('Cartridge layout requires RP2350')
+    return 128 * 1024 if cartridge else CODE_LIMIT
+
+
+def encode(chip, binary, *, cartridge=False):
+    if not 0 < len(binary) <= limit(chip, cartridge):
         raise ValueError('Binary does not fit the SRAM code region')
     count = (len(binary) + PAYLOAD - 1) // PAYLOAD
     out = bytearray(count * BLOCK)
@@ -32,9 +38,9 @@ def encode(chip, binary):
     return bytes(out)
 
 
-def check(chip, data):
+def check(chip, data, *, cartridge=False):
     count, tail = divmod(len(data), BLOCK)
-    if tail or not 1 <= count <= CODE_LIMIT // PAYLOAD:
+    if tail or not 1 <= count <= limit(chip, cartridge) // PAYLOAD:
         raise ValueError('Invalid UF2 length')
     for i in range(count):
         off = i * BLOCK
@@ -44,9 +50,9 @@ def check(chip, data):
             raise ValueError(f'Bad footer at block {i}')
 
 
-def load(chip, data, mount):
+def load(chip, data, mount, *, cartridge=False):
     import os
-    check(chip, data)
+    check(chip, data, cartridge=cartridge)
     mount = Path(mount).resolve()
     board = FAMILIES[chip][1]
     if not mount.is_mount() or f'Board-ID: {board}' not in (mount/'INFO_UF2.TXT').read_text().splitlines():

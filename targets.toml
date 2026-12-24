@@ -1,4 +1,10 @@
 # Each target names a Blood workspace package, not a host binary.
+[blood-boy]
+chip = "rp2350"
+app = "boy"
+board = "Waveshare RP2350-Touch-LCD-2.8"
+cartridge = true
+
 [pico-blink]
 chip = "rp2040"
 app = "blink"

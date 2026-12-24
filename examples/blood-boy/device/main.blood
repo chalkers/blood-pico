@@ -1,0 +1,91 @@
+namespace boy
+
+// Cartridge at 0x20018000; DMG RAM follows the cartridge. The USB
+// workspace at 0x20030000 and the 240x320 framebuffer are disjoint.
+const CART: u32 = 0x20018000
+const LCD: u32 = 0x20034000
+extern service Core {
+    fn frame(mem: u32, size: i32, out: u32, count: i32, keys: i32, reset: i32) -> i32 = "boy_frame"
+}
+@export("blood_usb_irq")
+pub fn usb_irq() needs { metal.Bus } { metal.handle_usb(true) }
+
+fn console(cmd: i32) -> i32 {
+    match cmd { 100 => 16, 97 => 32, 119 => 64, 115 => 128, 106 => 1, 107 => 2, 110 => 4, 109 => 8, _ => 0 }
+}
+
+@overflow(wrap)
+@export("blood_boot")
+pub fn boot() needs { metal.Bus, pico.Registers, Core } {
+    metal.clocks()
+    for i in 0u32..64u32 { metal.Bus.write(0x20030000 + i*4,0) }
+    metal.usb_start()
+    let panel = pico.Panel { chip: .RP2350, cs: 13, dc: 14, reset: 15, light: 16, rows: 320, offset: 0 }
+    panel.start()
+    // Keep the USB reference at 48 MHz and source SPI1 from the 120 MHz PLL.
+    metal.Bus.write(0x40088004,0)
+    metal.Bus.write(0x40010048,0)
+    metal.Bus.write(0x40010048,0x40)
+    metal.Bus.write(0x40010048,0x840)
+    metal.Bus.write(0x40088010,2)
+    metal.Bus.write(0x40088024,2)
+    metal.Bus.write(0x40088004,2)
+    let pad = setup_touch()
+    speaker()
+    let started = false
+    let frames = 0i32
+    let reset = 1i32
+    let errors = 0i32
+    let contacts = 0i32
+    let keys = 0i32
+    let ttl = 0i32
+    let last = 0i32
+    let result = 0i32
+    loop {
+        let start = pico.micros(.RP2350)
+        let cmd = metal.request_byte()
+        if cmd == 33 {
+            metal.Bus.bootsel()
+            return
+        }
+        if cmd == 63 {
+            let state = metal.Bus.read(CART + 65544)
+            metal.report([frames,state & 65535,pad,contacts,last,errors,result])
+        }
+        if cmd == 114 { reset = 1 }
+        let previous = keys
+        let input = poll(pad)
+        if input == -2 { errors += 1 }
+        if input > 0 {
+            last = input
+            contacts += 1
+            keys = input
+            ttl = 5
+        }
+        if input == 0 && ttl < 4 { ttl = 0 }
+        if console(cmd) != 0 {
+            keys = console(cmd)
+            ttl = 3
+        }
+        if ttl > 0 { ttl -= 1 } else { keys = 0 }
+        if previous == 0 && keys != 0 { click() }
+        // Single-buffer ownership: never write any pixels still owned by DMA.
+        if started {
+            loop { if (metal.Bus.read(0x5000000c) & 0x4000000) == 0 { break } }
+        }
+        result = Core.frame(CART,65792,LCD,76800,keys,reset)
+        reset = 0
+        if result == 1 {
+            panel.present(LCD,started)
+            started = true
+        }
+        frames += 1
+        loop { if pico.elapsed(start,pico.micros(.RP2350)) >= 16743 { break } }
+    }
+}
+pub fn main() {
+    provide { metal.Bus, pico.Registers, Core } {
+        usb_irq()
+        boot()
+    }
+}

@@ -1,0 +1,114 @@
+namespace dmg
+
+const CASE: u16 = 0xe71a
+const INK: u16 = 0x1907
+const WINE: u16 = 0x9929
+const CHERRY: u16 = 0xe1ac
+const PAPER: u16 = 0xffbd
+
+@overflow(wrap)
+fn rect(mut p: [u16], x: i32, y: i32, w: i32, h: i32, color: u16) {
+    for j in y..(y+h) {
+        for i in x..(x+w) { p[(j*240+i).to_u64()] = color }
+    }
+}
+@overflow(wrap)
+fn disc(mut p: [u16], x: i32, y: i32, r: i32, color: u16) {
+    for j in -r..=r {
+        for i in -r..=r {
+            if i*i + j*j <= r*r { p[((y+j)*240+x+i).to_u64()] = color }
+        }
+    }
+}
+
+// Five columns per glyph. Custom italic lettering for the small nameplate.
+@overflow(wrap)
+fn letter(mut p: [u16], x: i32, y: i32, id: i32, scale: i32, color: u16, italic: bool) {
+    let bits: i64 = match id {
+        0 => 0x3f2222223f, 1 => 0x364949497f, 2 => 0x404040407f,
+        3 => 0x3e4141413e, 4 => 0x3e4141417f, 5 => 0x0304780403,
+        6 => 0x7e1111117e, 7 => 0x3149494946, 8 => 0x414949497f,
+        9 => 0x224141413e, 10 => 0x01017f0101, _ => 0x463109097f
+    }
+    for i in 0i32..5i32 {
+        for j in 0i32..7i32 {
+            let skew = if italic { (6-j)/3 } else { 0 }
+            if (bits & (1i64 << j.to_i64())) != 0 {
+                rect(mut p,x+i*scale+skew,y+j*scale,scale,scale,color)
+            }
+        }
+        bits = bits >> 8
+    }
+}
+fn keycap(mut p: [u16], x: i32, y: i32, id: i32, down: bool) {
+    disc(mut p,x,y+2,21,0xb5b4)
+    disc(mut p,x,y+2,18,0x68a7)
+    let top = if down { y+2 } else { y-1 }
+    disc(mut p,x,top,18,if down { CHERRY } else { WINE })
+    letter(mut p,x-5,top-7,id,2,PAPER,false)
+}
+fn pill(mut p: [u16], x: i32, ids: [i32], down: bool) {
+    let ink = if down { WINE } else { 0x52aau16 }
+    rect(mut p,x-11,292,22,11,ink)
+    disc(mut p,x-11,297,5,ink)
+    disc(mut p,x+11,297,5,ink)
+    let col = x - ids.len().to_i32()*3
+    for id in ids {
+        letter(mut p,col,307,id,1,INK,false)
+        col += 6
+    }
+}
+@overflow(wrap)
+fn controls(mut p: [u16], keys: i32) {
+    rect(mut p,0,0,240,9,INK)
+    rect(mut p,0,9,10,198,INK)
+    rect(mut p,230,9,10,198,INK)
+    rect(mut p,0,207,240,113,CASE)
+    rect(mut p,0,207,240,6,INK)
+    rect(mut p,10,220,68,1,0xad75)
+    rect(mut p,162,220,68,1,0xad75)
+    disc(mut p,71,220,3,CHERRY)
+    let ids = [1i32,2,3,3,4,1,3,5]
+    for i in 0i32..8i32 {
+        let x = 84 + i*8 + (if i >= 5 { 6 } else { 0 })
+        letter(mut p,x,217,ids[i.to_u64()],1,INK,true)
+    }
+    disc(mut p,48,269,42,0xce58)
+    rect(mut p,37,235,23,73,0x8c51)
+    rect(mut p,12,260,73,23,0x8c51)
+    rect(mut p,37,232,23,73,INK)
+    rect(mut p,12,257,73,23,INK)
+    disc(mut p,48,268,8,0x31ac)
+    for i in 0i32..4i32 {
+        let ink = if (keys & (16 << i)) != 0 { CHERRY } else { 0x8432u16 }
+        for k in 0i32..5i32 {
+            if i < 2 {
+                rect(mut p,if i == 0 { 79-k } else { 17+k },268-k,1,2*k+1,ink)
+            } else {
+                rect(mut p,48-k,if i == 2 { 237+k } else { 299-k },2*k+1,1,ink)
+            }
+        }
+    }
+    keycap(mut p,202,249,6,(keys & 1) != 0)
+    keycap(mut p,154,266,1,(keys & 2) != 0)
+    pill(mut p,104,[7,8,2,8,9,10],(keys & 4) != 0)
+    pill(mut p,151,[7,10,6,11,10],(keys & 8) != 0)
+    for i in 0i32..4i32 { rect(mut p,194+8*i,298-3*i,3,15,0xa514) }
+}
+
+// JOYP bit layout: A B Select Start Right Left Up Down, active high here.
+@overflow(wrap)
+fn hit(x: i32, y: i32) -> i32 {
+    if x < 0 || x >= 240 || y < 213 || y >= 320 { return 0 }
+    if x < 85 {
+        let dx = x - 48
+        let dy = y - 268
+        if dx*dx + dy*dy < 40 { return 0 }
+        if dx*dx > dy*dy { return if dx > 0 { 16 } else { 32 } }
+        return if dy > 0 { 128 } else { 64 }
+    }
+    if y >= 288 && x < 180 { return if x < 128 { 4 } else { 8 } }
+    if (x-202)*(x-202)+(y-249)*(y-249) <= 26*26 { return 1 }
+    if (x-154)*(x-154)+(y-266)*(y-266) <= 26*26 { return 2 }
+    0
+}

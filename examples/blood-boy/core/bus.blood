@@ -1,0 +1,117 @@
+namespace dmg
+
+// One 32 KiB cartridge, no boot ROM. Memory 0..65535 follows the bus.
+// Register state survives host calls in the following 64 bytes.
+struct Cpu {
+    a: i32 = 1, f: i32 = 176, b: i32 = 0, c: i32 = 19,
+    d: i32 = 0, e: i32 = 216, h: i32 = 1, l: i32 = 77,
+    sp: i32 = 65534, pc: i32 = 256, ime: i32 = 0, halted: i32 = 0,
+    keys: i32 = 0, dots: i32 = 0, divider: i32 = 0, timer: i32 = 0,
+    dirty: bool = false, bad: i32 = 0, ram: i32 = 0
+}
+
+@overflow(wrap)
+fn get(m: [u8], a: i32) -> i32 { m[(a & 65535).to_u64()].to_i32() }
+@overflow(wrap)
+fn set(mut m: [u8], a: i32, v: i32) { m[(a & 65535).to_u64()] = v.to_u8() }
+
+@overflow(wrap)
+fn joy(select: i32, keys: i32) -> i32 {
+    let n = 15i32
+    if (select & 16) == 0 { n = n & (15 ^ (keys >> 4)) }
+    if (select & 32) == 0 { n = n & (15 ^ (keys & 15)) }
+    192 | (select & 48) | n
+}
+@overflow(wrap)
+fn read(s: Cpu, m: [u8], addr: i32) -> i32 {
+    let a = addr & 65535
+    if a >= 0xe000 && a < 0xfe00 { return get(m, a - 8192) }
+    if a >= 0xa000 && a < 0xc000 && s.ram == 0 { return 255 }
+    if a == 0xff00 { return joy(get(m,a),s.keys) }
+    if a == 0xff04 { return (s.divider >> 6) & 255 }
+    if a == 0xff41 {
+        let line = get(m,0xff44)
+        let mode: i32 = if line >= 144 { 1 } else if s.dots < 20 { 2 } else if s.dots < 63 { 3 } else { 0 }
+        let equal: i32 = if line == get(m,0xff45) { 4 } else { 0 }
+        return (get(m,a) & 248) | equal | mode | 128
+    }
+    if a >= 0xfea0 && a < 0xff00 { return 255 }
+    get(m,a)
+}
+@overflow(wrap)
+fn write(mut s: Cpu, mut m: [u8], addr: i32, value: i32) {
+    let a = addr & 65535
+    let v = value & 255
+    if a < 0x8000 {
+        if a < 0x2000 { s.ram = if (v & 15) == 10 { 1 } else { 0 } }
+        return
+    }
+    if a >= 0xa000 && a < 0xc000 && s.ram == 0 { return }
+    if a >= 0xe000 && a < 0xfe00 { a -= 8192 }
+    if a >= 0xfea0 && a < 0xff00 { return }
+    if a == 0xff04 { s.divider = 0
+        return }
+    if a == 0xff44 { return }
+    if a == 0xff46 {
+        for i in 0i32..160i32 {
+            let b = get(m,(v << 8) + i)
+            if get(m,0xfe00 + i) != b { s.dirty = true }
+            set(mut m,0xfe00 + i,b)
+        }
+    }
+    if (a < 0xa000 || (a >= 0xfe00 && a < 0xfea0) || (a >= 0xff40 && a <= 0xff4b)) && get(m,a) != v {
+        s.dirty = true
+    }
+    set(mut m,a,v)
+}
+@overflow(wrap)
+fn byte(mut s: Cpu, m: [u8]) -> i32 {
+    let n = get(m,s.pc)
+    s.pc = (s.pc + 1) & 65535
+    n
+}
+@overflow(wrap)
+fn word(mut s: Cpu, m: [u8]) -> i32 {
+    let low = byte(mut s,m)
+    low | (byte(mut s,m) << 8)
+}
+@overflow(wrap)
+fn push(mut s: Cpu, mut m: [u8], v: i32) {
+    s.sp = (s.sp - 2) & 65535
+    write(mut s,mut m,s.sp + 1,v >> 8)
+    write(mut s,mut m,s.sp,v)
+}
+@overflow(wrap)
+fn pop(mut s: Cpu, m: [u8]) -> i32 {
+    let v = read(s,m,s.sp) | (read(s,m,s.sp+1) << 8)
+    s.sp = (s.sp + 2) & 65535
+    v
+}
+@overflow(wrap)
+fn hl(s: Cpu) -> i32 { (s.h << 8) | s.l }
+@overflow(wrap)
+fn pair(s: Cpu, n: i32) -> i32 {
+    match n { 0 => (s.b << 8) | s.c, 1 => (s.d << 8) | s.e, 2 => hl(s), _ => s.sp }
+}
+@overflow(wrap)
+fn put_pair(mut s: Cpu, n: i32, value: i32) {
+    let high = (value >> 8) & 255
+    let low = value & 255
+    if n == 0 { s.b = high
+        s.c = low }
+    else if n == 1 { s.d = high
+        s.e = low }
+    else if n == 2 { s.h = high
+        s.l = low }
+    else { s.sp = value & 65535 }
+}
+fn reg(s: Cpu, m: [u8], n: i32) -> i32 {
+    match n { 0 => s.b, 1 => s.c, 2 => s.d, 3 => s.e, 4 => s.h, 5 => s.l, 6 => read(s,m,hl(s)), _ => s.a }
+}
+fn put_reg(mut s: Cpu, mut m: [u8], n: i32, v: i32) {
+    let b = v & 255
+    match n {
+        0 => { s.b = b }, 1 => { s.c = b }, 2 => { s.d = b }, 3 => { s.e = b },
+        4 => { s.h = b }, 5 => { s.l = b }, 6 => write(mut s,mut m,hl(s),b), _ => { s.a = b }
+    }
+}

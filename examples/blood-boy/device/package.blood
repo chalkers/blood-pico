@@ -1,0 +1,9 @@
+Package {
+    name: "boy"
+    entry: "boy.main"
+    deps: [
+        Dep { name: "pico", source: .Path { path: "../../../pico" }, allow_ffi: true }
+        Dep { name: "metal", source: .Path { path: "../../afterlight/firmware" }, allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["blood_boot", "blood_usb_irq", "boy_frame"] }
+}

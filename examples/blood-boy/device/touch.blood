@@ -1,0 +1,88 @@
+namespace boy
+
+const I2C: u32 = 0x40098000
+const EDGE: u32 = 0x40028238
+fn setup_touch() -> i32 needs { metal.Bus, pico.Registers } {
+    for pin in 6u32..8u32 {
+        metal.Bus.write(0x40028004 + pin * 8,3)
+        metal.Bus.write(0x40038004 + pin * 4,0x5a)
+    }
+    metal.Bus.write(0x40028094,5) // GPIO18 interrupt input
+    metal.Bus.write(0x4003804c,0x5a)
+    metal.Bus.write(I2C + 0x6c,0)
+    metal.Bus.write(I2C,0x165)
+    metal.Bus.write(I2C + 0x1c,144)
+    metal.Bus.write(I2C + 0x20,216)
+    metal.Bus.write(I2C + 0xa0,14)
+    metal.Bus.write(I2C + 0x7c,44)
+    pico.output(.RP2350,17,false)
+    pico.delay_ms(.RP2350,20)
+    pico.write(.RP2350,17,true)
+    pico.delay_ms(.RP2350,160)
+    metal.Bus.write(EDGE,0xc00)
+    metal.begin_bus(0x1a)
+    // The original CST328 needs the 16-bit normal-mode command. The V2
+    // controller uses a different address and four-byte register numbers.
+    metal.Bus.write(I2C + 16,0xd1)
+    metal.Bus.write(I2C + 16,0x209)
+    if metal.stop_seen() { return 0x1a }
+    0x58
+}
+
+fn point(addr: i32, buf: [i32]) -> i32 {
+    let x = 0i32
+    let y = 0i32
+    if addr == 0x1a {
+        if (buf[5] & 15) == 0 || (buf[0] & 15) != 6 { return 0 }
+        x = (buf[1] << 4) | (buf[3] >> 4)
+        y = (buf[2] << 4) | (buf[3] & 15)
+    } else {
+        if (buf[3] & 15) == 0 || (buf[8] & 240) == 0 { return 0 }
+        x = buf[4] | ((buf[7] & 15) << 8)
+        y = buf[5] | ((buf[7] & 240) << 4)
+    }
+    if x >= 240 || y >= 320 { return -2 }
+    0x10000000 | (x << 12) | y
+}
+
+// Read one point on the latched GPIO18 edge. Acknowledge releases too.
+fn poll(addr: i32) -> i32 needs { metal.Bus } {
+    if (metal.Bus.read(EDGE) & 0xc00) == 0 { return -1 }
+    metal.Bus.write(EDGE,0xc00)
+    metal.begin_bus(addr)
+    metal.Bus.write(I2C + 16,0xd0)
+    let count: i32 = if addr == 0x1a { 7 } else { 9 }
+    if addr == 0x58 {
+        metal.Bus.write(I2C + 16,7)
+        metal.Bus.write(I2C + 16,0)
+    }
+    metal.Bus.write(I2C + 16,0)
+    for i in 0i32..count {
+        let cmd: i32 = if i == 0 { 0x500 } else if i == count-1 { 0x300 } else { 0x100 }
+        metal.Bus.write(I2C + 16,cmd)
+    }
+    let ok = metal.stop_seen() && metal.Bus.read(I2C + 0x78) == count
+    let buf = [0i32;9]
+    if ok {
+        for i in 0u64..count.to_u64() { buf[i] = metal.Bus.read(I2C + 16) & 255 }
+    }
+    metal.begin_bus(addr)
+    metal.Bus.write(I2C + 16,0xd0)
+    if addr == 0x1a {
+        metal.Bus.write(I2C + 16,5)
+        metal.Bus.write(I2C + 16,0x200)
+    } else {
+        metal.Bus.write(I2C + 16,0)
+        metal.Bus.write(I2C + 16,2)
+        metal.Bus.write(I2C + 16,0x2ab)
+    }
+    if !metal.stop_seen() || !ok { return -2 }
+    point(addr,buf)
+}
+
+test "both touch revisions resolve the START cap" {
+    let start = 0x10000000i32 | (151 << 12) | 297
+    assert point(0x1a,[6,9,18,0x79,32,1,0xab]) == start
+    assert point(0x58,[0,0,0,1,151,41,0,16,16]) == start
+    assert point(0x1a,[0,0,0,0,0,0,0xab]) == 0
+}

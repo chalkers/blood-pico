@@ -1,0 +1,5 @@
+Package {
+    name: "dmg"
+    entry: "dmg.main"
+    ffi: Ffi { symbols: ["boy_frame"] }
+}

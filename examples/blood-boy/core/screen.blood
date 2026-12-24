@@ -1,0 +1,82 @@
+namespace dmg
+
+// Four shades, tinted like a reflective LCD. Pixel coordinates expand
+// 160 × 144 to 220 × 198 with the same rational scale on both axes.
+fn shade(index: i32) -> u16 {
+    match index { 0 => 0xe7d6, 1 => 0xa60f, 2 => 0x442d, _ => 0x1107 }
+}
+@overflow(wrap)
+fn tile_pixel(m: [u8], tile: i32, row: i32, col: i32) -> i32 {
+    let p = tile + row * 2
+    let shift = 7-col
+    ((get(m,p) >> shift) & 1) | (((get(m,p+1) >> shift) & 1) << 1)
+}
+@overflow(wrap)
+fn draw(m: [u8], mut out: [u16]) {
+    let lcd = get(m,0xff40)
+    let bg = if (lcd & 8) != 0 { 0x9c00i32 } else { 0x9800i32 }
+    let win = if (lcd & 64) != 0 { 0x9c00i32 } else { 0x9800i32 }
+    let wx = get(m,0xff4b)-7
+    let wy = get(m,0xff4a)
+    let sy = get(m,0xff42)
+    let sx = get(m,0xff43)
+    let palette = get(m,0xff47)
+    let height = if (lcd & 4) != 0 { 16i32 } else { 8i32 }
+    let line = [0u8;160]
+    let pri = [0u8;160]
+    for y in 0i32..144i32 {
+        for x in 0i32..160i32 {
+            let window = (lcd & 32) != 0 && x >= wx && y >= wy
+            let tx = if window { x-wx } else { (x+sx) & 255 }
+            let ty = if window { y-wy } else { (y+sy) & 255 }
+            let base = if window { win } else { bg }
+            let tile = get(m,base + (ty >> 3)*32 + (tx >> 3))
+            let ptr = if (lcd & 16) != 0 { 0x8000 + tile*16 } else { 0x9000 + signed(tile)*16 }
+            let pixel = if (lcd & 129) == 129 { tile_pixel(m,ptr,ty & 7,tx & 7) } else { 0 }
+            let i = x.to_u64()
+            let mapped = if (lcd & 128) != 0 { (palette >> (pixel*2)) & 3 } else { 0 }
+            line[i] = (mapped | (pixel << 2)).to_u8()
+            pri[i] = 255
+        }
+        if (lcd & 130) == 130 {
+            let visible = 0i32
+            for i in 0i32..40i32 {
+                let addr = 0xfe00 + i*4
+                let row = y + 16 - get(m,addr)
+                if row < 0 || row >= height { continue }
+                if visible == 10 { break }
+                visible += 1
+                let left = get(m,addr+1)
+                let id = get(m,addr+2)
+                let attr = get(m,addr+3)
+                if (attr & 64) != 0 { row = height - 1 - row }
+                if height == 16 { id = id & 254 }
+                let pal = get(m,0xff48 + ((attr >> 4) & 1))
+                for k in 0i32..8i32 {
+                    let x = left + k - 8
+                    if x < 0 || x >= 160 { continue }
+                    let j = x.to_u64()
+                    if pri[j].to_i32() <= left { continue }
+                    let col = if (attr & 32) != 0 { 7 - k } else { k }
+                    let pixel = tile_pixel(m,0x8000+id*16,row,col)
+                    if pixel == 0 { continue }
+                    let old = line[j].to_i32()
+                    if (attr & 128) != 0 && (old & 12) != 0 {
+                        line[j] = ((old & 12) | ((palette >> ((old >> 2)*2)) & 3)).to_u8()
+                    } else {
+                        line[j] = ((old & 12) | ((pal >> (pixel*2)) & 3)).to_u8()
+                    }
+                    pri[j] = left.to_u8()
+                }
+            }
+        }
+        let first = (y*11+7) >> 3
+        let stop = ((y+1)*11+7) >> 3
+        for j in first..stop {
+            for x in 0i32..220i32 {
+                let src = line[(x*8/11).to_u64()].to_i32()
+                out[((j+9)*240 + 10+x).to_u64()] = shade(src & 3)
+            }
+        }
+    }
+}

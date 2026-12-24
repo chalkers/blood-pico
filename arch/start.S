@@ -18,7 +18,7 @@ reset:
 .section .vectors,"a",%progbits
 .balign 512
 .word 0x20082000, reset
-#ifdef AFTERLIGHT
+#if defined(AFTERLIGHT) || defined(BLOOD_BOY)
 .rept 28
 .word fault
 .endr
@@ -26,7 +26,11 @@ reset:
 .rept 6
 .word fault
 .endr
+#ifdef BLOOD_BOY
+.word fault
+#else
 .word blood_touch_irq /* IRQ 21 */
+#endif
 .rept 30
 .word fault
 .endr
@@ -74,15 +78,19 @@ entry mm_fence
 entry mm_sev
     sev
     bx lr
+#endif
+#if defined(AFTERLIGHT) || defined(BLOOD_BOY)
 entry mm_irq_on
     cpsie i
     bx lr
 entry mm_irq_off
     cpsid i
     bx lr
+#ifdef AFTERLIGHT
 entry mm_worker_address
     ldr r0, =blood_worker
     bx lr
+#endif
 /* The only firmware service used after boot: return to the ROM USB loader. */
 entry mm_bootsel
     push {r4,lr}
@@ -101,6 +109,7 @@ entry mm_bootsel
 #endif
 
 /* LLVM lowers zero-filled fixed arrays to this AAPCS primitive. */
+entry __aeabi_memclr
 entry __aeabi_memclr4
     movs r2, #0
 #ifdef RP2040

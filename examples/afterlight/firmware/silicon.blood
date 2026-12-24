@@ -2,7 +2,7 @@ namespace metal
 
 // Only the address/CPU primitives and the ABI entry to the separately
 // compiled Blood scene module cross this boundary.
-extern service Bus {
+pub extern service Bus {
     fn read(addr: u32) -> i32 = "mm_read"
     fn write(addr: u32, value: i32) = "mm_write"
     fn pixel(addr: u32) -> i32 = "mm_pixel"
@@ -49,7 +49,7 @@ fn pll(addr: u32, fb: i32, post: i32) needs { Bus } {
     Bus.write(addr + 12, post)
     Bus.write(addr + 4, 4)
 }
-fn clocks() needs { Bus } {
+pub fn clocks() needs { Bus } {
     Bus.write(CLK + 0x3c, 0)
     wait_set(CLK + 0x44, 1)
     Bus.write(CLK + 0x30, 0)

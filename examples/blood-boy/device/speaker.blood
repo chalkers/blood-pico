@@ -1,0 +1,38 @@
+namespace boy
+
+// Optional user-supplied PCM, not an APU or a synthesizer. The packer
+// writes a word count and stereo frames in the gap before the cartridge.
+const AUDIO: u32 = 0x20010000
+const PIO: u32 = 0x50200000
+const DMA1: u32 = 0x50000040
+
+fn speaker() needs { metal.Bus } {
+    let count = metal.Bus.read(AUDIO)
+    if count <= 0 || count > 8191 { return }
+    metal.Bus.write(0x40023000,0x800)
+    loop { if (metal.Bus.read(0x40020008) & 0x800) != 0 { break } }
+    for n in 2u32..5u32 {
+        metal.Bus.write(0x40028004+n*8,6)
+        metal.Bus.write(0x40038004+n*4,0x52)
+    }
+    // PIO0 SM0: BCLK and LRCLK on GP2/3 via side-set; GP4 serial data.
+    // 15 data bits + LSB during the channel change (one-bit I2S delay).
+    let code = [0xe82ei32,0x6001,0x0841,0x7001,0xf82e,0x7001,0x1845,0x6001]
+    metal.Bus.write(PIO,0)
+    for i in 0u32..8u32 { metal.Bus.write(PIO+0x48+i*4,code[i.to_u64()]) }
+    metal.Bus.write(PIO+0xc8,0x8ca000) // 144 MHz / 140.625 / 64 = 16 kHz
+    metal.Bus.write(PIO+0xcc,7 << 12)
+    metal.Bus.write(PIO+0xd0,1 << 17)
+    metal.Bus.write(PIO+0xdc,(2 << 29) | (3 << 26) | (1 << 20) | (2 << 10) | (2 << 5) | 4)
+    metal.Bus.write(PIO+0xd8,0xe087)
+    metal.Bus.write(PIO+0xd8,0)
+    metal.Bus.write(PIO,1)
+}
+fn click() needs { metal.Bus } {
+    let n = metal.Bus.read(AUDIO)
+    if n <= 0 || n > 8191 || (metal.Bus.read(DMA1+12) & 0x4000000) != 0 { return }
+    metal.Bus.write(DMA1,0x20010004)
+    metal.Bus.write(DMA1+4,0x50200010)
+    metal.Bus.write(DMA1+8,n)
+    metal.Bus.write(DMA1+12,0x2019) // PIO0 TX0, 32-bit, increment read, chain to self
+}

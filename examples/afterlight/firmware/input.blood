@@ -11,13 +11,13 @@ fn clear_status() needs { Bus } {
     // IC_CLR_INTR is read-to-clear.
     let _ = Bus.read(I2C + 0x40)
 }
-fn begin_bus(addr: i32) needs { Bus } {
+pub fn begin_bus(addr: i32) needs { Bus } {
     Bus.write(I2C + 0x6c, 0)
     Bus.write(I2C + 4, addr)
     clear_status()
     Bus.write(I2C + 0x6c, 1)
 }
-fn stop_seen() -> bool needs { Bus } {
+pub fn stop_seen() -> bool needs { Bus } {
     let start = us()
     loop {
         let bits = Bus.read(I2C + 0x34)

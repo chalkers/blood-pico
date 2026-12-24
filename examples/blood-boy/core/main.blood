@@ -1,0 +1,123 @@
+namespace dmg
+
+@overflow(wrap)
+fn interrupt(mut s: Cpu, mut m: [u8], pending: i32) {
+    let idx = 0i32
+    loop {
+        if (pending & (1 << idx)) != 0 { break }
+        idx += 1
+    }
+    s.ime = 0
+    let ret = s.pc
+    push(mut s,mut m,ret)
+    s.pc = 0x40 + idx * 8
+    let other = get(m,0xff0f) ^ (1 << idx)
+    set(mut m,0xff0f,other)
+}
+@overflow(wrap)
+fn advance(mut s: Cpu, mut m: [u8], cycles: i32) {
+    s.divider = (s.divider + cycles) & 65535
+    let tac = get(m,0xff07)
+    if (tac & 4) != 0 {
+        let period: i32 = match tac & 3 { 0 => 256, 1 => 4, 2 => 16, _ => 64 }
+        s.timer += cycles
+        loop {
+            if s.timer < period { break }
+            s.timer -= period
+            let next = get(m,0xff05) + 1
+            if next == 256 {
+                let flags = get(m,0xff0f) | 4
+                set(mut m,0xff0f,flags)
+                next = get(m,0xff06)
+            }
+            set(mut m,0xff05,next)
+        }
+    }
+    s.dots += cycles
+}
+@overflow(wrap)
+fn emulate(mut s: Cpu, mut m: [u8]) {
+    // 114 M-cycles per scanline, 144 visible lines then 10 of VBlank.
+    for line in 0i32..154i32 {
+        let lcd = (get(m,0xff40) & 128) != 0
+        set(mut m,0xff44,if lcd { line } else { 0 })
+        let flags = get(m,0xff0f)
+        let stat = get(m,0xff41)
+        if lcd && line == 144 { flags = flags | 1 }
+        if lcd && ((line == 144 && (stat & 16) != 0) || (line < 144 && (stat & 32) != 0) || (line == get(m,0xff45) && (stat & 64) != 0)) {
+            flags = flags | 2
+        }
+        set(mut m,0xff0f,flags)
+        loop {
+            if s.dots >= 114 { break }
+            let pending = get(m,0xffff) & get(m,0xff0f) & 31
+            if pending != 0 { s.halted = 0 }
+            let cycles = 0i32
+            if pending != 0 && s.ime == 1 {
+                interrupt(mut s,mut m,pending)
+                cycles = 5
+            } else if s.halted != 0 {
+                cycles = if (get(m,0xff07) & 4) != 0 { 1 } else { 114 - s.dots }
+            } else {
+                if s.ime == 2 { s.ime = 1 }
+                cycles = step(mut s,mut m)
+                if s.bad != 0 { return }
+            }
+            advance(mut s,mut m,cycles)
+        }
+        s.dots -= 114
+    }
+}
+@overflow(wrap)
+fn restore(m: [u8]) -> Cpu {
+    Cpu {
+        a: m[65536].to_i32(), f: m[65537].to_i32(),
+        b: m[65538].to_i32(), c: m[65539].to_i32(),
+        d: m[65540].to_i32(), e: m[65541].to_i32(),
+        h: m[65542].to_i32(), l: m[65543].to_i32(),
+        pc: m[65544].to_i32() | (m[65545].to_i32() << 8),
+        sp: m[65546].to_i32() | (m[65547].to_i32() << 8),
+        ime: m[65548].to_i32(), halted: m[65549].to_i32(),
+        dots: m[65550].to_i32(), timer: m[65551].to_i32(),
+        divider: m[65552].to_i32() | (m[65553].to_i32() << 8),
+        ram: m[65554].to_i32(), keys: m[65555].to_i32(), bad: m[65556].to_i32()
+    }
+}
+@overflow(wrap)
+fn save(mut m: [u8], s: Cpu) {
+    let state = [s.a,s.f,s.b,s.c,s.d,s.e,s.h,s.l,s.pc,s.pc>>8,s.sp,s.sp>>8,s.ime,s.halted,s.dots,s.timer,s.divider,s.divider>>8,s.ram,s.keys,s.bad]
+    for i in 0u64..21u64 { m[65536+i] = state[i].to_u8() }
+}
+
+@export("boy_frame")
+pub fn frame(mut m: [u8], mut out: [u16], keys: i32, reset: i32) -> i32 {
+    if m.len() != 65792 || out.len() != 76800 { return -1 }
+    if reset != 0 {
+        for i in 32768u64..65792u64 { m[i] = 0 }
+        set(mut m,0xff40,0x91)
+        set(mut m,0xff47,0xfc)
+        set(mut m,0xff48,255)
+        set(mut m,0xff49,255)
+        set(mut m,0xff00,0xcf)
+        save(mut m,Cpu {})
+    }
+    let s = restore(m)
+    let pressed = if (keys & 0x10000000) != 0 { hit((keys >> 12) & 4095, keys & 4095) } else { keys & 255 }
+    let changed = pressed != s.keys
+    if changed && pressed != 0 {
+        let flags = get(m,0xff0f) | 16
+        set(mut m,0xff0f,flags)
+    }
+    s.keys = pressed
+    if s.bad == 0 { emulate(mut s,mut m) }
+    save(mut m,s)
+    if s.bad != 0 { return -s.bad }
+    if s.dirty || reset != 0 { draw(m,mut out) }
+    if changed || reset != 0 { controls(mut out,s.keys) }
+    if changed || reset != 0 || s.dirty { 1 } else { 0 }
+}
+pub fn main() {
+    let m = [0u8; 65792]
+    let p = [0u16; 76800]
+    let _ = frame(mut m,mut p,0,1)
+}

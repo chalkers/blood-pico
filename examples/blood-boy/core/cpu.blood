@@ -1,0 +1,250 @@
+namespace dmg
+
+// LR35902 decoding follows the x/y/z opcode fields. Durations in M-cycles.
+const Z: i32 = 128
+const N: i32 = 64
+const H: i32 = 32
+const C: i32 = 16
+fn flag(ok: bool, bit: i32) -> i32 { if ok { bit } else { 0 } }
+fn zero(v: i32) -> i32 { flag((v & 255) == 0,Z) }
+fn signed(v: i32) -> i32 { if v >= 128 { v - 256 } else { v } }
+fn cond(s: Cpu, n: i32) -> bool {
+    let mask = if n < 2 { Z } else { C }
+    ((s.f & mask) != 0) == ((n & 1) != 0)
+}
+
+@overflow(wrap)
+fn alu(mut s: Cpu, kind: i32, b: i32) {
+    let a = s.a
+    let carry = if kind == 1 || kind == 3 { (s.f >> 4) & 1 } else { 0 }
+    if kind <= 1 {
+        let v = a + b + carry
+        s.f = zero(v) | flag(((a ^ b ^ v) & 16) != 0,H) | flag(v > 255,C)
+        s.a = v & 255
+    } else if kind <= 3 || kind == 7 {
+        let v = a - b - carry
+        s.f = N | zero(v) | flag(((a ^ b ^ v) & 16) != 0,H) | flag(v < 0,C)
+        if kind != 7 { s.a = v & 255 }
+    } else {
+        s.a = match kind { 4 => a & b, 5 => a ^ b, _ => a | b }
+        s.f = zero(s.a) | flag(kind == 4,H)
+    }
+}
+@overflow(wrap)
+fn rotate(mut s: Cpu, y: i32, a: i32) -> i32 {
+    let lo = a & 1
+    let hi = a >> 7
+    let carry = (s.f >> 4) & 1
+    let v = match y {
+        0 => (a << 1) | hi, 1 => (a >> 1) | (lo << 7),
+        2 => (a << 1) | carry, 3 => (a >> 1) | (carry << 7),
+        4 => a << 1, 5 => (a >> 1) | (a & 128),
+        6 => (a >> 4) | (a << 4), _ => a >> 1
+    }
+    let bit = if y == 6 { 0 } else if (y & 1) == 0 { hi } else { lo }
+    s.f = zero(v) | (bit << 4)
+    v & 255
+}
+@overflow(wrap)
+fn extended(mut s: Cpu, mut m: [u8], op: i32) -> i32 {
+    let x = op >> 6
+    let y = (op >> 3) & 7
+    let z = op & 7
+    let a = reg(s,m,z)
+    let mask = 1 << y
+    if x == 1 {
+        s.f = (s.f & C) | H | zero(a & mask)
+        return if z == 6 { 3 } else { 2 }
+    }
+    let b = if x == 0 { rotate(mut s,y,a) } else if x == 2 { a & (255 ^ mask) } else { a | mask }
+    put_reg(mut s,mut m,z,b)
+    if z == 6 { 4 } else { 2 }
+}
+@overflow(wrap)
+fn daa(mut s: Cpu) {
+    let neg = (s.f & N) != 0
+    let carry = (s.f & C) != 0 || (!neg && s.a > 153)
+    let half = (s.f & H) != 0 || (!neg && (s.a & 15) > 9)
+    let delta = flag(carry,96) + flag(half,6)
+    s.a = (if neg { s.a - delta } else { s.a + delta }) & 255
+    s.f = (s.f & N) | flag(carry,C) | zero(s.a)
+}
+@overflow(wrap)
+fn low_op(mut s: Cpu, mut m: [u8], y: i32, z: i32) -> i32 {
+    let p = y >> 1
+    let q = (y & 1) != 0
+    if z == 0 {
+        if y == 0 { return 1 }
+        if y == 1 {
+            let addr = word(mut s,m)
+            let sp = s.sp
+            write(mut s,mut m,addr,sp)
+            write(mut s,mut m,addr+1,sp >> 8)
+            return 5
+        }
+        let d = signed(byte(mut s,m))
+        if y == 2 { s.halted = 1
+            return 1 }
+        if y == 3 || cond(s,y-4) { s.pc = (s.pc+d) & 65535
+            return 3 }
+        return 2
+    }
+    if z == 1 {
+        if !q {
+            let value = word(mut s,m)
+            put_pair(mut s,p,value)
+            return 3
+        }
+        let a = hl(s)
+        let b = pair(s,p)
+        s.f = (s.f & Z) | flag((a & 4095) + (b & 4095) > 4095,H) | flag(a+b > 65535,C)
+        put_pair(mut s,2,a+b)
+        return 2
+    }
+    if z == 2 {
+        let addr = if p < 2 { pair(s,p) } else { hl(s) }
+        let a = s.a
+        if q { s.a = read(s,m,addr) } else { write(mut s,mut m,addr,a) }
+        if p == 2 { put_pair(mut s,2,addr+1) }
+        if p == 3 { put_pair(mut s,2,addr-1) }
+        return 2
+    }
+    if z == 3 {
+        let v = pair(s,p)
+        put_pair(mut s,p,if q { v-1 } else { v+1 })
+        return 2
+    }
+    if z == 4 || z == 5 {
+        let a = reg(s,m,y)
+        let v = if z == 4 { a+1 } else { a-1 }
+        s.f = (s.f & C) | zero(v) | flag(z == 5,N) | flag(((a ^ v) & 16) != 0,H)
+        put_reg(mut s,mut m,y,v)
+        return if y == 6 { 3 } else { 1 }
+    }
+    if z == 6 {
+        let v = byte(mut s,m)
+        put_reg(mut s,mut m,y,v)
+        return if y == 6 { 3 } else { 2 }
+    }
+    let a = s.a
+    if y < 4 {
+        let b = rotate(mut s,y,a)
+        s.a = b
+        s.f = s.f & C
+    } else if y == 4 { daa(mut s) }
+    else if y == 5 {
+        s.a = a ^ 255
+        s.f = s.f | N | H
+    } else if y == 6 { s.f = (s.f & Z) | C }
+    else { s.f = (s.f & Z) | ((s.f ^ C) & C) }
+    1
+}
+@overflow(wrap)
+fn step(mut s: Cpu, mut m: [u8]) -> i32 {
+    let op = byte(mut s,m)
+    let y = (op >> 3) & 7
+    let z = op & 7
+    if op < 64 { return low_op(mut s,mut m,y,z) }
+    if op < 128 {
+        if op == 118 { s.halted = 1
+            return 1 }
+        let v = reg(s,m,z)
+        put_reg(mut s,mut m,y,v)
+        return if y == 6 || z == 6 { 2 } else { 1 }
+    }
+    if op < 192 {
+        let v = reg(s,m,z)
+        alu(mut s,y,v)
+        return if z == 6 { 2 } else { 1 }
+    }
+    let p = y >> 1
+    let q = (y & 1) != 0
+    if z == 0 {
+        if y < 4 {
+            if !cond(s,y) { return 2 }
+            let addr = pop(mut s,m)
+            s.pc = addr
+            return 5
+        }
+        let n = byte(mut s,m)
+        if !q {
+            let a = s.a
+            if y == 4 { write(mut s,mut m,0xff00 + n,a) } else { s.a = read(s,m,0xff00+n) }
+            return 3
+        }
+        let sp = s.sp
+        let addr = sp + signed(n)
+        s.f = flag((sp & 15) + (n & 15) > 15,H) | flag((sp & 255) + n > 255,C)
+        if y == 5 { s.sp = addr & 65535
+            return 4 }
+        put_pair(mut s,2,addr)
+        return 3
+    }
+    if z == 1 {
+        if !q {
+            let v = pop(mut s,m)
+            if p == 3 {
+                s.a = v >> 8
+                s.f = v & 240
+            } else { put_pair(mut s,p,v) }
+            return 3
+        }
+        if p < 2 {
+            let addr = pop(mut s,m)
+            s.pc = addr
+            if p == 1 { s.ime = 1 }
+            return 4
+        }
+        if p == 2 { s.pc = hl(s)
+            return 1 }
+        s.sp = hl(s)
+        return 2
+    }
+    if z == 2 {
+        if y < 4 {
+            let dest = word(mut s,m)
+            if !cond(s,y) { return 3 }
+            s.pc = dest
+            return 4
+        }
+        let addr = if q { word(mut s,m) } else { 0xff00 + s.c }
+        let a = s.a
+        if y < 6 { write(mut s,mut m,addr,a) } else { s.a = read(s,m,addr) }
+        return if q { 4 } else { 2 }
+    }
+    if z == 3 {
+        if y == 0 { let addr = word(mut s,m)
+            s.pc = addr
+            return 4 }
+        if y == 1 { let cb = byte(mut s,m)
+            return extended(mut s,mut m,cb) }
+        if y >= 6 { s.ime = if q { 2 } else { 0 }
+            return 1 }
+    }
+    if (z == 4 && y < 4) || op == 0xcd {
+        let addr = word(mut s,m)
+        if z == 4 && !cond(s,y) { return 3 }
+        let ret = s.pc
+        push(mut s,mut m,ret)
+        s.pc = addr
+        return 6
+    }
+    if z == 5 && !q {
+        let v = if p == 3 { (s.a << 8) | s.f } else { pair(s,p) }
+        push(mut s,mut m,v)
+        return 4
+    }
+    if z == 6 {
+        let v = byte(mut s,m)
+        alu(mut s,y,v)
+        return 2
+    }
+    if z == 7 {
+        let ret = s.pc
+        push(mut s,mut m,ret)
+        s.pc = y * 8
+        return 4
+    }
+    s.bad = op
+    1
+}

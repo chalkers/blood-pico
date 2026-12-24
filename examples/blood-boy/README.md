@@ -1,0 +1,31 @@
+# Blood Boy
+
+An experimental monochrome handheld emulator for the **Waveshare RP2350-Touch-LCD-2.8**. All emulator and board logic runs in Blood. No boot ROM, commercial game, or sound clip is bundled. This is not an official Nintendo product.
+
+## Build and run
+
+From the repository root, supply a compatible, legally obtained, music-free homebrew cartridge. The reference game is [2048-gb by Sanqui](https://github.com/Sanqui/2048-gb), with graphics by beware, distributed under [its own zlib license](https://github.com/Sanqui/2048-gb/blob/master/LICENSE). The [author's assembled ROM](https://sanqui.net/etc/2048.gb) used for testing has SHA-256 `3ea2376b15b34bd26b10e6b31d2753bf8b086098dbdb5ee84d9c0f03d66d3d7f`. The game is not part of blood-pico's MIT license. Keep the generated UF2 local: it contains the cartridge.
+
+```sh
+./bp setup
+./bp build blood-boy --rom /path/to/2048.gb
+uv run --with unicorn --with pillow tests/bloodboy.py
+```
+
+The optional test runs the actual Cortex-M33 emulator function under Unicorn and compares guest state and pixels with desktop Blood for 192 frames. It injects START and four directions by screen coordinate, then writes `build/blood-boy/preview.png`. The test is specific to 2048-gb and does not simulate the physical touch controller or I²S output.
+
+Hold BOOTSEL while connecting the board. Copy `build/blood-boy/blood-boy.uf2` to the RP2350 drive, or run `./bp load blood-boy /path/to/RP2350 --rom /path/to/2048.gb`. Do not copy to the MCUJS filesystem. Reset restores flash firmware. Cartridge RAM and scores are volatile.
+
+Tap **START** or **A**, then use the D-pad to slide tiles. The emulator also maps B and SELECT. The input driver reads the first contact only. It attempts CST328 at 0x1A, falling back to the CST3530 protocol at 0x58. Physical controls and speaker require verification on your board.
+
+The USB CDC device is named `Blood Boy`. At 115200 baud, send one byte at a time: `w/a/s/d` for directions, `j/k` for A/B, `n/m` for SELECT/START, `r` for guest reset, `!` for BOOTSEL. `?` returns `META` followed by seven hexadecimal 32-bit words: frame count, guest PC, touch address, report count, packed last touch, error count, last frame result. A negative signed result indicates a guest fault.
+
+## Speaker
+
+The default image is silent. To play your own short nonmusical button effect, add `--click /path/to/button.wav` to the build or load command. It accepts 16 kHz, mono, signed PCM16 WAV, at most 8191 samples. It routes a quarter-level copy into both channels. The experimental playback path uses PIO0 SM0, DMA1, GP2 BCLK, GP3 LRCLK and GP4 data. Without a clip the pins are untouched. There is no guest APU or music playback.
+
+## Scope and memory
+
+The [core](core/) decodes LR35902 instructions, simulates interrupts and timers, JOYP and OAM DMA, then renders background/window tiles and sprites in four shades. It starts at PC 0x0100 with post-boot registers. Timing is approximate: there is no HALT bug emulation, cycle-accurate PPU, serial link, or CGB support. This first version accepts 32 KiB DMG-compatible ROMs with a flat address space and at most one 8 KiB RAM bank. Not a general cartridge compatibility claim.
+
+The 56 KiB firmware limit is unchanged. The optional PCM slot starts at `0x20010000`, the cartridge at `0x20018000`, and the guest's writable memory immediately after that. The packed SRAM image ends at `0x2001ffff`. The board uses `0x20030000` for USB state and `0x20034000` for the 240 × 320 RGB565 framebuffer. Display DMA reads only completed frames. The guest never addresses physical board registers directly.

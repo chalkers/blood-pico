@@ -46,7 +46,7 @@ def compile_blood(pkg, roots, arm, work, renderer=False):
     code = re.sub(r' align 64 \{$', ' {', code, flags=re.M)
     ir.write_text(code)
     if renderer:
-        run(PY, 'tools/renderer.py', ir)
+        run(PY, 'tools/renderer.py', ir, pkg)
     else:
         run(PY, 'tools/entries.py', ir, pkg, *roots)
     obj = work / (pkg + '.o')
@@ -54,11 +54,19 @@ def compile_blood(pkg, roots, arm, work, renderer=False):
     return obj
 
 
-def build(name):
+def build(name, rom=None, click=None):
     cfg = TARGETS[name]
     chip = cfg['chip']
     cpu = {'rp2040': 'cortex-m0plus', 'rp2350': 'cortex-m33'}[chip]
     arm = ['--target=arm-none-eabi', '-mcpu=' + cpu, '-mthumb', '-mfloat-abi=soft', '-ffreestanding']
+    cart = cfg.get('cartridge', False)
+    if click and not rom:
+        raise ValueError('--click needs --rom')
+    if rom and not cart:
+        raise ValueError('--rom is only for Blood Boy')
+    if cart and rom:
+        from tools.cartridge import read_rom
+        rom = read_rom(rom)
     dest = BUILD / name
     dest.mkdir(exist_ok=True)
     print(f'Building {name} for {cfg["board"]}', flush=True)
@@ -67,6 +75,10 @@ def build(name):
         roots = ['boot']
         defines = ['-D' + chip.upper()]
         extra = []
+        if cart:
+            defines.append('-DBLOOD_BOY')
+            roots.append('usb_irq')
+            extra.append(compile_blood('dmg', ['boy_frame'], arm, work, True))
         if 'renderer' in cfg:
             if chip != 'rp2350':
                 sys.exit('Dual-core renderer requires RP2350')
@@ -83,8 +95,18 @@ def build(name):
         binary = work / (name + '.bin')
         run('llvm-objcopy', '-O', 'binary', elf, binary)
         raw = binary.read_bytes()
-        data = uf2.encode(chip, raw)
-        uf2.check(chip, data)
+        if cart and not rom:
+            print(f'{len(raw):,} bytes · Blood Boy core only · pass --rom <path.gb> to package')
+            for f in work.iterdir():
+                if f.is_file():
+                    f.replace(dest / f.name)
+            return None
+        payload = raw
+        if cart:
+            from tools.cartridge import pack_cartridge
+            payload = pack_cartridge(raw, rom, click)
+        data = uf2.encode(chip, payload, cartridge=cart)
+        uf2.check(chip, data, cartridge=cart)
         artifact = work / (name + '.uf2')
         artifact.write_bytes(data)
         # Publish only complete builds, with the verified UF2 last.
@@ -107,6 +129,9 @@ def main():
     load = sub.add_parser('load', help='Build and copy to a mounted BOOTSEL volume')
     load.add_argument('target', choices=TARGETS)
     load.add_argument('mount', type=Path)
+    for subparser in (b, load):
+        subparser.add_argument('--click', type=Path, help='Local 16 kHz mono PCM16 WAV button effect')
+        subparser.add_argument('--rom', type=Path, help='32 KiB DMG cartridge for blood-boy')
     args = ap.parse_args()
     if args.cmd == 'list':
         for name, cfg in TARGETS.items():
@@ -123,13 +148,19 @@ def main():
         run(PY, '-m', 'unittest', 'discover', '-s', 'tests')
     if args.cmd in ('test', 'build'):
         names = TARGETS if args.cmd == 'test' or args.target == 'all' else [args.target]
+        if args.cmd == 'build' and args.target == 'all' and (args.rom or args.click):
+            raise ValueError('Specify the blood-boy target when passing a cartridge')
         for name in names:
-            build(name)
+            build(name, getattr(args, 'rom', None), getattr(args, 'click', None))
     if args.cmd in ('test', 'preview'):
         run(BLOOD, 'build', 'afterlight', '--emit', 'cdylib', '-o', BUILD/'preview.so')
         run(PY, 'tests/frames.py' if args.cmd == 'test' else 'tools/preview.py')
     if args.cmd == 'load':
-        uf2.load(TARGETS[args.target]['chip'], build(args.target), args.mount)
+        cfg = TARGETS[args.target]
+        cart = cfg.get('cartridge', False)
+        if cart and not args.rom:
+            sys.exit('Blood Boy requires --rom <path.gb>')
+        uf2.load(cfg['chip'], build(args.target, args.rom, args.click), args.mount, cartridge=cart)
 
 
 if __name__ == '__main__':

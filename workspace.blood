@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.21"
-    members: ["pico", "examples/blink", "examples/prism", "examples/afterlight/firmware", "examples/afterlight/renderer"]
+    members: ["pico", "examples/blood-boy/core", "examples/blood-boy/device", "examples/blink", "examples/prism", "examples/afterlight/firmware", "examples/afterlight/renderer"]
 }

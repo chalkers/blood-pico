@@ -43,7 +43,7 @@ fn configure_usb(n: i32) needs { Bus } {
         Bus.write(DPR + 20, 0)
     }
 }
-fn descriptor(code: i32) -> i32 needs { Bus } {
+fn descriptor(code: i32, handheld: bool) -> i32 needs { Bus } {
     // USB little-endian descriptor words. No strings or heap in the ISR.
     if code == 0x100 {
         Bus.write(EP0, 0x02000112)
@@ -67,6 +67,11 @@ fn descriptor(code: i32) -> i32 needs { Bus } {
         Bus.write(EP0, 0x04090304)
         return 4
     }
+    if code == 0x301 && handheld {
+        let title = [0x420314i32,0x6f006c,0x64006f,0x420020,0x79006f]
+        for i in 0u32..5u32 { Bus.write(EP0 + i * 4, title[i.to_u64()]) }
+        return 20
+    }
     if code == 0x301 {
         let product = [0x410322i32,0x740066,0x720065,0x69006c,0x680067,0x200074,0x65004d,0x610074,0x6c]
         for i in 0u32..9u32 { Bus.write(EP0 + i * 4, product[i.to_u64()]) }
@@ -74,7 +79,7 @@ fn descriptor(code: i32) -> i32 needs { Bus } {
     }
     -1
 }
-fn setup_packet() needs { Bus } {
+fn setup_packet(handheld: bool) needs { Bus } {
     let packet = Bus.read(DPR)
     let request = packet & 65535
     let value = (packet >> 16) & 65535
@@ -84,7 +89,7 @@ fn setup_packet() needs { Bus } {
     Bus.write(DPR + 0x80, 0)
     Bus.write(DPR + 0x84, 0)
     let n = 0i32
-    if request == 0x680 { n = descriptor(value) }
+    if request == 0x680 { n = descriptor(value, handheld) }
     else if request == 0x500 { Bus.write(PENDING_ADDR, value + 1) }
     else if request == 0x900 { configure_usb(value) }
     else if request == 0x800 + 128 { Bus.write(EP0, Bus.read(CONFIG))
@@ -112,7 +117,8 @@ fn setup_packet() needs { Bus } {
     }
 }
 @export("blood_usb_irq")
-pub fn usb_irq() needs { Bus } {
+pub fn usb_irq() needs { Bus } { handle_usb(false) }
+pub fn handle_usb(handheld: bool) needs { Bus } {
     let flags = Bus.read(USB + 0x98)
     if (flags & 0x1000) != 0 {
         Bus.write(USB + 0x50, 0x80000)
@@ -139,10 +145,10 @@ pub fn usb_irq() needs { Bus } {
     }
     if (flags & 0x10000) != 0 {
         Bus.write(USB + 0x50, 0x20000)
-        setup_packet()
+        setup_packet(handheld)
     }
 }
-fn usb_start() needs { Bus } {
+pub fn usb_start() needs { Bus } {
     for i in 0u32..256u32 { Bus.write(DPR + 4 * i, 0) }
     Bus.write(USB + 0x74, 9)
     Bus.write(USB + 0x78, 12)
@@ -152,7 +158,7 @@ fn usb_start() needs { Bus } {
     Bus.irq_on()
     Bus.write(USB + 0x4c, 0x20010000)
 }
-fn request_byte() -> i32 needs { Bus } {
+pub fn request_byte() -> i32 needs { Bus } {
     Bus.irq_off()
     let r = Bus.read(REQUEST)
     Bus.write(REQUEST, 0)
@@ -169,7 +175,7 @@ fn hex_word(n: i32) -> i32 {
     }
     word
 }
-fn report(values: [i32]) needs { Bus } {
+pub fn report(values: [i32]) needs { Bus } {
     if Bus.read(CONFIG) != 1 || (Bus.read(DPR + 0x90) & 0x400) != 0 { return }
     Bus.write(TX, 0x4154454d) // META
     let count = 4u32

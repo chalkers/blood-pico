@@ -54,6 +54,10 @@ driver or USB: the USB PLL is repurposed for the display.
    (RP2350 Arm Secure). No flash segments are allowed. Each target keeps the
    ELF, raw binary, IR, stack-usage reports and link map next to the UF2.
 
+Blood Boy also reserves a cartridge region above the linked code. Its
+explicit RP2350-only packing mode extends the **data** limit to 128 KiB,
+not the code limit. See [the cartridge layout](../examples/blood-boy/README.md).
+
 ## Limits
 
 This is not a full Blood backend. Use fixed-size data and integer arithmetic.
