@@ -32,6 +32,7 @@ pub fn boot() needs { metal.Bus, pico.Registers, Core } {
     metal.Bus.write(0x40088004,2)
     let pad = setup_touch()
     speaker()
+    let sync = Sync {}
     let started = false
     let frames = 0i32
     let reset = 1i32
@@ -58,6 +59,9 @@ pub fn boot() needs { metal.Bus, pico.Registers, Core } {
         }
         // 'v': update count, pixels and elapsed microseconds of the last
         // changed frame, peak time since the last query (excluding startup).
+        if cmd == 113 {
+            metal.report([sync.shift,sync.line,sync.reads,sync.waits,sync.waited,sync.max_wait,sync.failures])
+        }
         if cmd == 118 {
             metal.report([updates,pixels,transfer,peak,frames,contacts,errors])
             peak = 0
@@ -83,7 +87,7 @@ pub fn boot() needs { metal.Bus, pico.Registers, Core } {
         reset = 0
         if result == 1 {
             let before = pico.micros(.RP2350)
-            pixels = scanout(panel,!started)
+            pixels = scanout(panel,!started,mut sync)
             transfer = pico.elapsed(before,pico.micros(.RP2350))
             if started && transfer > peak { peak = transfer }
             if pixels != 0 { updates += 1 }

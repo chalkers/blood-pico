@@ -1,0 +1,93 @@
+namespace boy
+
+// GSCAN counts from the start of VSYNC, not from the first visible pixel.
+// The board has no separate TE pin. Probe SDO once and fail open if the
+// returned scanline doesn't advance like a real 320-row panel.
+struct Sync {
+    shift: i32 = -2, line: i32 = -1, reads: i32 = 0,
+    waits: i32 = 0, waited: i32 = 0, max_wait: i32 = 0, failures: i32 = 0
+}
+fn plausible(a: i32, b: i32, dt: i32) -> bool {
+    let lines = b - a
+    a >= 0 && b < 380 && lines > 0 && dt >= lines * 33 && dt <= lines * 67
+}
+fn alignment(a: i32, b: i32, c: i32, dt1: i32, dt2: i32) -> i32 {
+    if a < 0 || b < 0 || c < 0 { return -1 }
+    for shift in [0i32,7,8] {
+        let x = (a >> shift) & 65535
+        let y = (b >> shift) & 65535
+        let z = (c >> shift) & 65535
+        if plausible(x,y,dt1) && plausible(y,z,dt2) { return shift }
+    }
+    -1
+}
+fn pause_us(n: i32) needs { pico.Registers } {
+    let start = pico.micros(.RP2350)
+    loop { if pico.elapsed(start,pico.micros(.RP2350)) >= n { break } }
+}
+fn calibrate(panel: pico.Panel, mut sync: Sync) needs { pico.Registers } {
+    // Retry once if the samples happened to straddle the frame wrap.
+    for _ in 0i32..2i32 {
+        let a = panel.scan_sample()
+        let t0 = pico.micros(.RP2350)
+        pause_us(650)
+        let b = panel.scan_sample()
+        let t1 = pico.micros(.RP2350)
+        pause_us(650)
+        let c = panel.scan_sample()
+        let t2 = pico.micros(.RP2350)
+        sync.reads += 3
+        sync.shift = alignment(a,b,c,pico.elapsed(t0,t1),pico.elapsed(t1,t2))
+        if sync.shift >= 0 { return }
+    }
+}
+
+// Start before the affected rows or just after them. Leave margin for the
+// porches, register reads and command setup. Never wait for an unreachable
+// scanline when a change spans the whole screen.
+fn conflicts(line: i32, top: i32, end: i32) -> bool {
+    let stop = if end + 26 > 314 { 314 } else { end + 26 }
+    line >= top - 10 && line < stop
+}
+fn schedule(panel: pico.Panel, mut sync: Sync, top: i32, end: i32) needs { pico.Registers } {
+    sync.waited = 0
+    if top >= end { return }
+    if sync.shift == -2 { calibrate(panel,mut sync) }
+    if sync.shift < 0 { return }
+    let start = pico.micros(.RP2350)
+    let first = true
+    loop {
+        let raw = panel.scan_sample()
+        sync.reads += 1
+        let line = (raw >> sync.shift) & 65535
+        sync.line = line
+        let elapsed = pico.elapsed(start,pico.micros(.RP2350))
+        if raw < 0 || line >= 380 || elapsed >= 18000 {
+            sync.failures += 1
+            sync.shift = -1
+            break
+        }
+        if !conflicts(line,top,end) { break }
+        if first {
+            sync.waits += 1
+            first = false
+        }
+        pause_us(90)
+    }
+    sync.waited = pico.elapsed(start,pico.micros(.RP2350))
+    if sync.waited > sync.max_wait { sync.max_wait = sync.waited }
+}
+
+test "readback rejects floating SDO and distinguishes dummy clocks" {
+    assert alignment(0,0,0,650,650) == -1
+    assert alignment(65535,65535,65535,650,650) == -1
+    assert alignment(100,113,126,650,650) == 0
+    assert alignment(12800,14464,16128,650,650) == 7
+    assert alignment(25600,28928,32256,650,650) == 8
+}
+test "only wait near the damaged rows" {
+    assert !conflicts(5,80,144)
+    assert conflicts(106,80,144)
+    assert !conflicts(200,80,144)
+    assert !conflicts(318,0,320)
+}

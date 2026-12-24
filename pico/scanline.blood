@@ -1,0 +1,50 @@
+namespace pico
+
+// RP2350 SPI1 with a separate SDO wire on GP12. GSCAN (0x45) returns the
+// panel's current scanline; sample all 24 clocks after the command so the
+// caller can validate the dummy-clock alignment before using the result.
+fn exchange(spi: u32, byte: u8) -> i32 needs { Registers } {
+    let start = micros(.RP2350)
+    Registers.write(spi + 8, byte.to_i32())
+    loop {
+        if (Registers.read(spi + 12) & 4) != 0 { break }
+        if elapsed(start, micros(.RP2350)) > 200 { return -1 }
+    }
+    Registers.read(spi + 8) & 255
+}
+
+/// Call only between completed blits, with an idle SPI bus in 8-bit mode.
+/// Transfer register reads at 5 MHz, then restore the previous prescaler.
+pub fn Panel.scan_sample(panel: Panel) -> i32 needs { Registers } {
+    assert panel.chip == .RP2350
+    let spi = spi_base(panel.chip)
+    mux(panel.chip,12,1)
+    spi1_finish(panel.chip)
+    let divider = Registers.read(spi + 16)
+    Registers.write(spi + 4,0)
+    Registers.write(spi + 16,24)
+    Registers.write(spi + 4,2)
+    write(panel.chip,panel.dc,false)
+    write(panel.chip,panel.cs,false)
+    let sample = -1i32
+    if exchange(spi,0x45) >= 0 {
+        spi1_finish(panel.chip)
+        write(panel.chip,panel.dc,true)
+        sample = 0
+        for _ in 0i32..3i32 {
+            let b = exchange(spi,0)
+            if b < 0 {
+                sample = -1
+                break
+            }
+            sample = (sample << 8) | b
+        }
+    }
+    spi1_finish(panel.chip)
+    write(panel.chip,panel.cs,true)
+    write(panel.chip,panel.dc,true)
+    Registers.write(spi + 4,0)
+    Registers.write(spi + 16,divider)
+    Registers.write(spi + 4,2)
+    sample
+}

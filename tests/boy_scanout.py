@@ -5,6 +5,7 @@ uv run --with unicorn tests/boy_scanout.py
 Mock peripherals complete instantly; wire times are lower bounds, not panel
 measurements. Replay the slide using actual SPI windows and DMA data.
 """
+import argparse
 from pathlib import Path
 from struct import pack, unpack_from
 import unicorn as uc
@@ -16,6 +17,10 @@ LCD = 0x20034000
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--readback', choices=['byte', 'bit', 'none', 'stuck', 'missing'], default='byte')
+    parser.add_argument('--hz', type=int, default=60)
+    args = parser.parse_args()
     path = Path(__file__).resolve().parents[1] / 'build/blood-boy/blood-boy.uf2'
     uf2 = path.read_bytes()
     binary = b''.join(uf2[i+32:i+288] for i in range(0, len(uf2), 512))
@@ -48,19 +53,40 @@ def main():
     frame = -1
     sent = 0
     offset = 0
+    # Approximate a 60 Hz, 320-active + 24-blank-line scan. A changed
+    # pixel written after its row was latched is visible one refresh later.
+    # Different refresh indices within one update are a visible split.
+    line_us = 1_000_000 / (args.hz * 344)
+    reply = []
+    latched = 0
+    reads = 0
+    probing = False
+    visible = set()
+    splits = []
+    clock = 0.0
 
     def read(machine, access, a, size, v, user):
-        nonlocal frame, sent
+        nonlocal frame, sent, clock
         if a == TIMER:
-            put(a, get(a) + 1000)
+            step = 50 if probing else 1000
+            put(a, get(a) + step)
+            if probing:
+                clock += step
+        elif a == SPI+8:
+            put(a, reply.pop(0))
+            put(SPI+12, 3)
         elif a == REQUEST:
             if frame >= 0:
                 assert panel == cpu.mem_read(LCD, len(panel)), f'stale pixels after frame {frame}'
                 if frame >= 100 and sent:
                     cost.append(sent)
+                    if len(visible) > 1:
+                        splits.append((frame, sent))
                 if frame in (90, 125):
                     positions.append(bytes(panel[:207*480]))
             frame += 1
+            visible.clear()
+            clock = frame * 16743 + 9000
             sent = 0
             put(a, {30: ord('m'), 100: ord('d'), 128: ord('w'), 152: ord('a'), 176: ord('s')}.get(frame, 0))
             if frame == 205:
@@ -69,7 +95,7 @@ def main():
             put(a, 0)  # no pending touch edges
 
     def write(machine, access, a, size, v, user):
-        nonlocal data_mode, cmd, params, offset, sent
+        nonlocal data_mode, cmd, params, offset, sent, clock, latched, reads, probing
         if a in (CLOCK+0x30, CLOCK+0x3c):
             put(a+8, 1 << (v & 3))
         elif a in (0x40050004, 0x40058004):
@@ -79,14 +105,31 @@ def main():
         elif a == SPI+8:
             if not data_mode:
                 cmd, params = v, []
+                probing = cmd == 0x45
                 if cmd == 0x2c:
                     offset = 0
+                if cmd == 0x45:
+                    assert get(SPI+16) >= 18, 'LCD read clock exceeds spec'
+                    reads += 1
+                    probing = True
+                    latched = int(clock / line_us) % 344
+                    shift = {'byte':0, 'bit':7, 'none':8, 'stuck':0, 'missing':0}[args.readback]
+                    if args.readback == 'stuck':
+                        latched = 74
+                    reply[:] = [0] + list((latched << shift).to_bytes(3,'big'))
+                    if args.readback != 'missing':
+                        put(SPI+12, 7)
+            elif cmd == 0x45:
+                if args.readback != 'missing':
+                    put(SPI+12, 7)
             elif cmd in (0x2a, 0x2b):
                 params.append(v)
                 if len(params)==4:
                     windows[cmd] = (params[0]*256+params[1], params[2]*256+params[3])
         elif a == DMA+12 and v & 1:
+            probing = False
             assert data_mode and cmd == 0x2c and get(SPI) & 15 == 15
+            assert get(SPI+16) == 2, 'write speed not restored'
             assert get(DMA+4) == SPI+8
             x0,x1 = windows[0x2a]
             y0,y1 = windows[0x2b]
@@ -100,12 +143,20 @@ def main():
                 row,col = divmod(offset,width)
                 count = min(n,width-col)
                 dst = 2*((row+y0)*240+x0+col)
-                panel[dst:dst+2*count] = cpu.mem_read(src,2*count)
+                data = cpu.mem_read(src,2*count)
+                if frame >= 100 and data != panel[dst:dst+2*count]:
+                    for i in range(count):
+                        j = dst + i*2
+                        if data[2*i:2*i+2] != panel[j:j+2]:
+                            when = clock + (i+1)*16/60
+                            visible.add(int((when/line_us - 12 - y0 - row)//344))
+                clock += count*16/60
+                panel[dst:dst+2*count] = data
                 src += count*2
                 offset += count
                 n -= count
 
-    for a in (TIMER, REQUEST, 0x40028238):
+    for a in (TIMER, REQUEST, 0x40028238, SPI+8):
         cpu.hook_add(uc.UC_HOOK_MEM_READ, read, begin=a, end=a)
     for lo, hi in [(CLOCK,CLOCK+0x64), (0x40050000,0x40058010), (SIO+0x18,SIO+0x20),
                    (SPI+8,SPI+8), (DMA+12,DMA+12)]:
@@ -114,6 +165,12 @@ def main():
     assert frame==205 and len(set(positions))==2 and len(cost)>10, (frame,len(cost))
     print(f'{len(cost)} move updates, mean {sum(cost)/len(cost):.0f}, peak {max(cost)} pixels, peak {max(cost)*16/60000:.2f} ms on wire')
     assert max(cost)*16/60000 < 16.67, 'A tile move takes longer than an entire 60 Hz refresh'
+    print(f'{args.readback}, {args.hz} Hz: {reads} scanline reads; {len(splits)} split updates')
+    if args.readback in ('stuck', 'missing'):
+        assert 0 < reads < 15, 'readback failure did not fall back'
+    else:
+        assert not splits, 'Changed pixels straddle the active scan'
+        assert reads >= len(cost), 'no panel timing feedback'
 
 
 if __name__=='__main__':

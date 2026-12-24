@@ -7,8 +7,10 @@ const PREVIOUS: u32 = 0x2005a000
 const BAND: i32 = 8
 
 @overflow(wrap)
-fn scanout(panel: pico.Panel, first: bool) -> i32 needs { metal.Bus, pico.Registers } {
+fn scanout(panel: pico.Panel, first: bool, mut sync: Sync) -> i32 needs { metal.Bus, pico.Registers } {
     let spans = [0i32;40]
+    let top = 320i32
+    let end = 0i32
     for band in 0i32..40i32 {
         let left = 240i32
         let right = -1i32
@@ -23,8 +25,13 @@ fn scanout(panel: pico.Panel, first: bool) -> i32 needs { metal.Bus, pico.Regist
                 if x > right { right = x }
             }
         }
-        if right >= left { spans[band.to_u64()] = (left << 8) | (right + 1) }
+        if right >= left {
+            if top == 320 { top = band * BAND }
+            end = (band + 1) * BAND
+            spans[band.to_u64()] = (left << 8) | (right + 1)
+        }
     }
+    if !first { schedule(panel,mut sync,top,end) }
     // Consecutive bands with identical extents share a single LCD window.
     let total = 0i32
     let band = 0i32
