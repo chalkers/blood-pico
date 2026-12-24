@@ -27,9 +27,12 @@ cores are supported. Pico W and Pico 2 W route their LED through the radio.
 | Touch | Not used | CST816, I²C1 0x15, IRQ GP21, reset GP22 |
 | Motion | Not used | QMI8658, I²C1 0x6B or 0x6A |
 
-[Prism](../examples/prism/main.blood) is a first-light test based on the
-[2.8″ schematic][schematic]. The display should cycle through a colour
-field. This is a **build-tested** target, not a claim of hardware validation.
+[Prism](../examples/prism/main.blood) is a display test based on the
+[2.8″ schematic][schematic]. Its original blocking build displayed the colour
+field on hardware. The accelerated build uses the same pins with a 150 MHz
+CPU, 120 MHz peripheral clock and 60 MHz SPI1. One DMA transfer carries all
+76,800 RGB565 pixels, while the CPU draws into a second buffer. The raw bus
+limit is 48.8 FPS before overhead, not a hardware frame-rate measurement.
 Waveshare lists CST328 and CST3530 touch controllers for different revisions.
 Prism does not initialize touch, storage or audio.
 

@@ -1,0 +1,70 @@
+namespace pico
+
+// RP2350 only. Switch PLLs after the low-speed LCD initialization. The
+// microsecond timer continues to use the crystal, not either of these PLLs.
+fn lock_pll(base: u32, feedback: i32) needs { Registers } {
+    Registers.write(base, 1)
+    Registers.write(base + 8, feedback)
+    Registers.write(base + 4, 12)
+    loop { if Registers.read(base) < 0 { break } }
+    Registers.write(base + 12, 0x52000) // post-divide by 5 and 2
+    Registers.write(base + 4, 4)
+}
+
+/// Take ownership of both PLLs and SPI1. Not compatible with a live USB stack.
+pub fn Panel.fast_clock(panel: Panel) needs { Registers } {
+    assert panel.chip == .RP2350
+    let clk = 0x40010000u32
+    let spi = spi_base(panel.chip)
+    spi1_finish(panel.chip)
+    Registers.write(spi + 4, 0)
+    Registers.write(clk + 0x48, 0)
+    Registers.write(clk + 0x3c, 0)
+    loop { if (Registers.read(clk + 0x44) & 1) != 0 { break } }
+    Registers.write(0x40022000, 0xc000)
+    release(panel.chip, 0xc000)
+    lock_pll(0x40050000, 125) // 12 * 125 / 10 = 150 MHz CPU
+    lock_pll(0x40058000, 100) // 12 * 100 / 10 = 120 MHz peripheral
+    Registers.write(clk + 0x40, 65536)
+    Registers.write(clk + 0x3c, 1)
+    loop { if (Registers.read(clk + 0x44) & 2) != 0 { break } }
+    Registers.write(clk + 0x48, 0x40)
+    Registers.write(clk + 0x4c, 65536)
+    Registers.write(clk + 0x48, 0x840)
+    Registers.write(spi + 16, 2) // 60 MHz SPI. ST7789T3 minimum period: 16 ns.
+    Registers.write(spi + 4, 2)
+}
+
+const DMA0: u32 = 0x50000000
+
+/// Enable SPI1 TX requests. Channel zero is dedicated to this panel.
+pub fn Panel.start_stream(panel: Panel) needs { Registers } {
+    panel.start()
+    panel.fast_clock()
+    release(panel.chip, 4)
+    Registers.write(spi_base(panel.chip) + 0x24, 2)
+}
+
+/// Start a complete RGB565 scanout. The caller must alternate two disjoint
+/// buffers: the one just submitted belongs to DMA until the next present.
+pub fn Panel.present(panel: Panel, addr: u32, started: bool) needs { Registers } {
+    assert panel.chip == .RP2350 && panel.rows <= 320
+    assert (addr & 1) == 0 && addr >= 0x2000e000 && addr <= 0x20080000 - panel.rows * 480
+    let spi = spi_base(panel.chip)
+    if started {
+        loop { if (Registers.read(DMA0 + 12) & 0x4000000) == 0 { break } }
+        panel.finish()
+        Registers.write(spi + 4, 0)
+        Registers.write(spi, 7)
+        Registers.write(spi + 4, 2)
+    }
+    panel.begin()
+    Registers.write(spi + 4, 0)
+    Registers.write(spi, 15) // native 16-bit halfwords, MSB first on the wire
+    Registers.write(spi + 4, 2)
+    Registers.fence()
+    Registers.write(DMA0, addr.to_i32())
+    Registers.write(DMA0 + 4, (spi + 8).to_i32())
+    Registers.write(DMA0 + 8, panel.rows.to_i32() * 240)
+    Registers.write(DMA0 + 12, (26 << 17) | 0x15) // DREQ_SPI1_TX, INCR_READ, 16-bit, EN
+}

@@ -4,6 +4,8 @@ namespace pico
 pub extern service Registers {
     fn read(address: u32) -> i32 = "mm_read"
     fn write(address: u32, value: i32) = "mm_write"
+    fn put(address: u32, color: i32) = "mm_put"
+    fn fence() = "mm_fence"
 }
 
 @derive(Copy, Eq)

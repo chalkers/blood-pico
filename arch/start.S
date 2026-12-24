@@ -67,10 +67,10 @@ entry mm_read
 entry mm_write
     str r1, [r0]
     bx lr
-#ifdef AFTERLIGHT
 entry mm_fence
     dmb
     bx lr
+#ifdef AFTERLIGHT
 entry mm_sev
     sev
     bx lr

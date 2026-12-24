@@ -8,21 +8,37 @@ fn panel_28() -> pico.Panel {
 
 @overflow(wrap)
 fn triangle(n: i32) -> i32 {
-    let v = n & 511
-    if v < 256 { v } else { 511 - v }
+    // Reflect the low byte whenever bit 8 is set, including negative phases.
+    (n ^ -((n >> 8) & 1)) & 255
 }
 
-// Draw directly into the SPI FIFO, without allocating a framebuffer.
+// 153,600 bytes per frame. Both buffers are above the linker code region.
+const A: u32 = 0x20010000
+const B: u32 = 0x20038000
+
 @overflow(wrap)
-fn prism_color(x: i32, y: i32, phase: i32) -> u16 {
-    let u = x - 120
-    let v = y - 160
-    let bend = (u * u - v * v) >> 6
-    let hue = phase + y * 2 + x + triangle(bend + phase) + triangle((u * v) >> 5)
+fn color(hue: i32) -> u16 {
     let red = triangle(hue) >> 3
     let green = triangle(hue + 171) >> 2
     let blue = triangle(hue + 341) >> 3
     ((red << 11) | (green << 5) | blue).to_u16()
+}
+
+// A full palette period fits in 1 KiB. Only the phase varies per pixel.
+@overflow(wrap)
+fn draw(dst: u32, phase: i32, palette: [u16]) needs { pico.Registers } {
+    assert palette.len() == 512
+    for y in 0i32..320i32 {
+        let v = y - 160
+        let bias = phase + y * 2
+        for x in 0i32..240i32 {
+            let u = x - 120
+            let bend = (u * u - v * v) >> 6
+            let hue = bias + x + triangle(bend + phase) + triangle((u * v) >> 5)
+            let pixel = palette[(hue & 511).to_u64()]
+            pico.Registers.put(dst + (240 * y + x).to_u32() * 2, pixel.to_i32())
+        }
+    }
 }
 
 @export("blood_boot")
@@ -30,16 +46,14 @@ pub fn boot() needs { pico.Registers } {
     let chip = pico.init()
     assert chip == .RP2350
     let panel = panel_28()
-    panel.start()
+    panel.start_stream()
+    let palette = [0u16; 512]
+    for i in 0i32..512i32 { palette[i.to_u64()] = color(i) }
+    let dst = A
     for frame in 0i32..2147483647i32 {
-        let phase = (frame & 511) * 13
-        panel.begin()
-        for y in 0i32..320i32 {
-            for x in 0i32..240i32 {
-                panel.pixel(prism_color(x, y, phase))
-            }
-        }
-        panel.finish()
+        draw(dst, (frame & 511) * 13, palette)
+        panel.present(dst, frame != 0)
+        dst = if dst == A { B } else { A }
     }
 }
 pub fn main() { provide { pico.Registers } { boot() } }
@@ -47,6 +61,15 @@ pub fn main() { provide { pico.Registers } { boot() } }
 test "waves wrap and the palette loops exactly" {
     assert triangle(255) == 255 && triangle(256) == 255
     assert triangle(-1) == 0
-    assert prism_color(120, 160, 0) == prism_color(120, 160, 512)
-    assert prism_color(10, 50, 0) != prism_color(10, 50, 13)
+    for n in -512i32..1024i32 {
+        let v = n & 511
+        assert triangle(n) == (if v < 256 { v } else { 511 - v })
+        assert color(n) == color(n & 511)
+    }
+}
+
+test "each DMA buffer holds a full frame with no overlap" {
+    assert A >= 0x2000e000
+    assert A + 240 * 320 * 2 <= B
+    assert B + 240 * 320 * 2 <= 0x20080000
 }

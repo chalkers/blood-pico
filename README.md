@@ -26,7 +26,7 @@ You can also use `./bp load pico-blink /path/to/RPI-RP2` to rebuild, validate an
 | --- | --- | --- | --- |
 | [`pico-blink`](examples/blink/main.blood) | Pico · RP2040 | GPIO 25 double blink | Cross-built |
 | [`pico2-blink`](examples/blink/main.blood) | Pico 2 · RP2350 | Same source, Cortex-M33 | Cross-built |
-| [`prism`](examples/prism/main.blood) | Waveshare RP2350-Touch-LCD-2.8 | 240 × 320 procedural colour field over SPI1 | Cross-built |
+| [`prism`](examples/prism/main.blood) | Waveshare RP2350-Touch-LCD-2.8 | 240 × 320 procedural colour field over SPI1 + DMA | Original tested; DMA emulated |
 | [`afterlight`](docs/afterlight.md) | Waveshare RP2350-Touch-LCD-1.69 | Five interactive scenes, touch, motion, DMA and USB | Hardware verified |
 
 Blink targets are for **non-W** boards. The wireless variants use a different LED controller. Prism is display-only; it does not assume a touch-controller revision. See [board wiring and limits](docs/boards.md).
@@ -48,7 +48,7 @@ for tick in 0i32..16i32 {
 
 ## Afterlight
 
-The showcase is a self-contained firmware and renderer pair. It uses a board-specific fast path instead of the starter package’s blocking SPI driver. Tilt to steer, swipe to change worlds, or hold the screen to scatter the heart into 5,700 particles.
+The showcase is a self-contained firmware and renderer pair. It uses a board-specific dual-core fast path and a USB console. Tilt to steer, swipe to change worlds, or hold the screen to scatter the heart into 5,700 particles.
 
 On the 1.69″ board, the steady-state rate ranged from **41.7 to 51.0 FPS** at 240 × 280. The linked image is **43,336 bytes**, excluding framebuffers and scratch SRAM. [Architecture](docs/afterlight.md) · [Benchmarks and tradeoffs](docs/performance.md)
 

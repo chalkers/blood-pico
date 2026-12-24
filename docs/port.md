@@ -26,8 +26,13 @@ The [package](../pico/) exposes GPIO, wrapping timer deltas, blocking delays,
 SPI1 on GP10/11, and a write-only ST7789 panel. It assumes the board's 12 MHz
 crystal. SPI clients must call `spi1_finish` before toggling D/C or CS. For
 a panel, bracket exactly `240 * rows` RGB565 pixels with `begin` and `finish`.
-No framebuffer is required. These polling primitives are for small examples,
-not preemptible or shared-bus drivers.
+The polling path needs no framebuffer. On RP2350, the alternative
+[streaming path](../pico/stream.blood) takes exclusive ownership of both
+PLLs, DMA channel 0 and SPI1. Call `panel.start_stream()` instead of
+`panel.start()`. Submit a complete, halfword-aligned SRAM frame with
+`panel.present(address, started)` (false on the first call only). Alternate
+two disjoint buffers as in Prism. Do not mix this mode with the polling
+driver or USB: the USB PLL is repurposed for the display.
 
 ## From source to BOOTSEL
 
