@@ -25,8 +25,18 @@ fn pause_us(n: i32) needs { pico.Registers } {
     let start = pico.micros(.RP2350)
     loop { if pico.elapsed(start,pico.micros(.RP2350)) >= n { break } }
 }
+// On this 2.8-inch panel SDA returns the scanline latched by the previous
+// GSCAN. Prime the pipeline after any idle gap, including before calibration.
+// Subsequent polls are already separated by at least one line period.
+fn prime(panel: pico.Panel, mode: i32, interval: i32) needs { pico.Registers } {
+    if mode == 4 {
+        let _ = panel.read_display(0x45,mode)
+        pause_us(interval)
+    }
+}
 struct Samples { a: i32, b: i32, c: i32, dt1: i32, dt2: i32 }
 fn sample_panel(panel: pico.Panel, mode: i32) -> Samples needs { pico.Registers } {
+    prime(panel,mode,650)
     let a = panel.read_display(0x45,mode)
     let t0 = pico.micros(.RP2350)
     pause_us(650)
@@ -42,7 +52,7 @@ fn calibrate(panel: pico.Panel, mut sync: Sync) needs { pico.Registers } {
         // Retry a triplet that may have straddled the frame wrap.
         for _ in 0i32..2i32 {
             let s = sample_panel(panel,mode)
-            sync.reads += 3
+            sync.reads += if mode == 4 { 4 } else { 3 }
             sync.shift = alignment(s.a,s.b,s.c,s.dt1,s.dt2)
             if sync.shift >= 0 {
                 sync.mode = mode
@@ -75,6 +85,8 @@ fn schedule(panel: pico.Panel, mut sync: Sync, top: i32, end: i32) needs { pico.
     if sync.shift == -2 { calibrate(panel,mut sync) }
     if sync.shift < 0 { return }
     let start = pico.micros(.RP2350)
+    prime(panel,sync.mode,90)
+    if sync.mode == 4 { sync.reads += 1 }
     let first = true
     loop {
         let raw = panel.read_display(0x45,sync.mode)
@@ -104,6 +116,11 @@ test "readback rejects floating SDO and distinguishes dummy clocks" {
     assert alignment(100,113,126,650,650) == 0
     assert alignment(12800,14464,16128,650,650) == 7
     assert alignment(25600,28928,32256,650,650) == 8
+}
+test "captured GP11 trace locks after discarding the previous transaction" {
+    // Raw triplets from two consecutive USB queries, 661 us per read.
+    assert alignment(0x0075ff,0x005800,0x005f00,661,661) == -1
+    assert alignment(0x005800,0x005f00,0x0065ff,661,661) == 7
 }
 test "only wait near the damaged rows" {
     assert !conflicts(5,80,144)

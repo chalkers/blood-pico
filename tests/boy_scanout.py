@@ -18,7 +18,7 @@ LCD = 0x20034000
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--readback', choices=['byte', 'bit', 'none', 'slow', 'sdo', 'sda', 'stuck', 'missing'], default='byte')
+    parser.add_argument('--readback', choices=['byte', 'bit', 'none', 'slow', 'sdo', 'sda', 'sda-latched', 'stuck', 'missing'], default='byte')
     parser.add_argument('--hz', type=int, default=60)
     args = parser.parse_args()
     path = Path(__file__).resolve().parents[1] / 'build/blood-boy/blood-boy.uf2'
@@ -60,6 +60,7 @@ def main():
     reply = []
     bits = []
     latched = 0
+    previous_line = 0
     reads = 0
     probing = False
     visible = set()
@@ -98,7 +99,7 @@ def main():
             put(a, 0)  # no pending touch edges
 
     def write(machine, access, a, size, v, user):
-        nonlocal data_mode, cmd, params, offset, sent, clock, latched, reads, probing
+        nonlocal data_mode, cmd, params, offset, sent, clock, latched, reads, probing, previous_line
         if a in (CLOCK+0x30, CLOCK+0x3c):
             put(a+8, 1 << (v & 3))
         elif a in (0x40050004, 0x40058004):
@@ -108,6 +109,12 @@ def main():
             probing = True
             wire = {'sda':11, 'sdo':12}.get(args.readback, 0)
             sample = int(clock / line_us) % 344
+            if args.readback == 'sda-latched':
+                # Physical 2.8-inch panel: 0x45 latches N for the next read.
+                # GP11 sends one dummy bit, N15..N0, then holds N0.
+                wire = 11
+                sample, previous_line = previous_line, sample
+                sample = (sample << 7) | (127 if sample & 1 else 0)
             bits[:] = [((sample >> i) & 1) << wire for i in range(23,-1,-1)]
             if wire:
                 reads += 1
@@ -125,7 +132,7 @@ def main():
                     probing = True
                     latched = int(clock / line_us) % 344
                     shift = {'bit':7, 'none':8}.get(args.readback, 0)
-                    if args.readback in ('sda','sdo') or (args.readback == 'slow' and get(SPI+16) != 120):
+                    if args.readback in ('sda','sdo','sda-latched') or (args.readback == 'slow' and get(SPI+16) != 120):
                         latched = 0
                     if args.readback == 'stuck':
                         latched = 74
